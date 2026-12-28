@@ -48,18 +48,78 @@ lib deepx/models/qwen2 {
 }
 ```
 
-权重按用途分组。每个键对应一个 compactarray，`uint16` 保留 bfloat16 的原始位。Qwen2.5 的 `embedding` 与 `classifier` 两个读参绑定同一个原键，只需上传一次词嵌入。DeepSeek 的这两个读参各有自己的权重。
+权重按用途分组。每个键对应一个 compactarray，`uint16` 保留 bfloat16 的原始位。Qwen2.5 的 `embedding` 与 `classifier` 两个读参绑定同一个原键，只需上传一次词嵌入。DeepSeek-R1-Distill 的这两个读参各有自己的权重。
 
 | 模型 | 层数 | 每个注意力头的宽度 | 权重键数 | 权重总字节数 |
 | --- | ---: | ---: | ---: | ---: |
 | Qwen2.5-0.5B-Instruct | 24 | 64 | 7 | 988,065,536 |
 | DeepSeek-R1-Distill-Qwen-1.5B | 28 | 128 | 8 | 3,554,176,000 |
 
-上面的源码写出第一种模型的具体形状。第二种模型复用同一层结构，实验程序在交给 layout 之前按模型配置确定参数形状和循环层数。两种配置都为每个会话预留 512 个位置。缓存的五个维度依次是层、键或值、位置、键值头和头内分量。`inplace` 让每一层更新同一个缓存键。
+上面的源码写出第一种模型的具体形状。第二种模型复用同一层结构，实验程序在交给 layout 之前按模型配置确定参数形状和循环层数。示例为每个会话预留 512 个位置。发布时也可以把词元序列与缓存一起定为 1024、2048 或 4096 个位置。缓存的五个维度依次是层、键或值、位置、键值头和头内分量。`inplace` 让每一层更新同一个缓存键。
 
 调用者在生成函数的栈上声明 `state/:deepx/models/qwen2/Activations/`，同一次请求的预填充与逐词解码共用这组中间张量。请求结束时释放 `state/`，会话保留缓存。提示词通过 `cuda/_h2d` 显式上传一次。权重、缓存和中间张量驻留显存，预测时只用 `cuda/_d2h` 回传选中的词元。
 
 执行前需要发布相应的 `qwen2/_*` 读写码，并在 KVSpace 中绑定实参。模型只描述各层关系，CUDA 实现、分词和采样由模型外部提供。
+
+## 用 KVLang 表达 Qwen3 的量化前向计算
+
+下面用 Qwen3-0.6B 的具体形状。GGUF 文件里的每个 Q8_0 块用 34 字节保存 32 个权重，开头 2 字节是缩放因子。读写码计算时按块读取。各层和各注意力头的归一化系数保留 `float32`。这里 16 个查询头的总宽度是 2048，和隐藏层宽度 1024 不同。
+
+```kv
+lib deepx/models/qwen3 {
+    def Activations/ {
+        hidden:[32,1024]float32
+        normalized:[32,1024]float32
+        projected:[32,4096]float32
+        query:[32,16,128]float32
+        context:[32,2048]float32
+        residual:[32,1024]float32
+        product:[32,3072]float32
+        output:[1024]float32
+    }
+
+    def forward(
+        *[151936,32,34]uint8 #embedding, *[57,1024]float32 #scales,
+        *[28,4096,32,34]uint8 #projection, *[28,2,128]float32 #headscales,
+        *[28,1024,64,34]uint8 #attention,
+        *[28,3072,32,34]uint8 #gate, *[28,3072,32,34]uint8 #expansion,
+        *[28,1024,96,34]uint8 #contraction, *[151936,32,34]uint8 #classifier,
+        *[512]int64 #tokens, *int64 #position, *int64 #rows
+    ) -> (
+        inplace *[28,2,512,8,128]float32 #cache,
+        inplace *deepx/models/qwen3/Activations/ #state, optional *[151936]float32 #scores
+    ) {
+        qwen3/_embedding(*embedding, *tokens, *position, *rows) -> (*state)/hidden
+        layer:int64 = 0
+        while (layer < 28) {
+            qwen3/_attention_norm(*scales, layer, *rows, (*state)/hidden) -> (*state)/normalized
+            qwen3/_project(*projection, layer, *rows, (*state)/normalized) -> (*state)/projected
+            qwen3/_rotary(*headscales, (*state)/projected, layer, *position, *rows) -> (*state)/query, *cache
+            qwen3/_attention((*state)/query, *cache, layer, *position, *rows) -> (*state)/context
+            qwen3/_attention_residual(*attention, layer, *rows, (*state)/context, (*state)/hidden) -> (*state)/residual
+            qwen3/_feedforward_norm(*scales, layer, *rows, (*state)/residual) -> (*state)/normalized
+            qwen3/_silu_product(*gate, *expansion, layer, *rows, (*state)/normalized) -> (*state)/product
+            qwen3/_feedforward_residual(*contraction, layer, *rows, (*state)/product, (*state)/residual) -> (*state)/hidden
+            layer = layer + 1
+        }
+        if (!isnullptr(scores)) {
+            qwen3/_final_norm(*scales, *rows, (*state)/hidden) -> (*state)/output
+            qwen3/_scores(*classifier, (*state)/output) -> *scores
+        }
+    }
+}
+```
+
+下表按权重总字节数升序排列。门投影和上投影各占一个键。两种 8B 模型的分类器都有独立权重，较小的两种模型的分类器和词嵌入共用一个键。
+
+| 模型 | 层数 | 查询头数 | 权重键数 | 权重总字节数 |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3-0.6B | 28 | 16 | 8 | 633,495,552 |
+| Qwen3-4B-Instruct-2507 | 36 | 32 | 8 | 4,274,448,384 |
+| DeepSeek-R1-0528-Qwen3-8B | 36 | 32 | 9 | 8,703,561,728 |
+| Qwen3-8B | 36 | 32 | 9 | 8,703,561,728 |
+
+DeepSeek-R1-0528-Qwen3-8B 使用 YaRN。它与 Qwen3-8B 的张量形状一致，位置编码不同。发布读写码时，按模型配置给旋转频率分段插值，注意力缩放取 `attn_factor × (1 + 0.1 × ln(factor))`。本模型的 `factor` 为 4，缩放结果为 1。
 
 ## 一.deepx概述
 deepx一种以统一存算面为底座的深度学习计算框架,模型函数可以通过简单的数学形式进行表达为计算图，计算图可以写入到统一存算面的存储空间，被统一存算面的调度执行器自动执行，你也可以按照统一存算面的协议，实现自己的执行器，例如dataloader的数据处理执行器是训练用户必须自己实现的。
@@ -135,60 +195,3 @@ deepx可以划分为前端与统一存算面（中端与后端），分别是为
 - 不提供任何明示担保
 
 完整协议见：[LICENSE](LICENSE)
-
-## 用 KVLang 表达 Qwen3 的量化前向计算
-
-下面用 Qwen3-0.6B 的具体形状。GGUF 文件里的每个 Q8_0 块用 34 字节保存 32 个权重，开头 2 字节是缩放因子。读写码计算时按块读取。各层和各注意力头的归一化系数保留 `float32`。这里 16 个查询头的总宽度是 2048，和隐藏层宽度 1024 不同。
-
-```kv
-lib deepx/models/qwen3 {
-    def Activations/ {
-        hidden:[32,1024]float32
-        normalized:[32,1024]float32
-        projected:[32,4096]float32
-        query:[32,16,128]float32
-        context:[32,2048]float32
-        residual:[32,1024]float32
-        product:[32,3072]float32
-        output:[1024]float32
-    }
-
-    def forward(
-        *[151936,32,34]uint8 #embedding, *[57,1024]float32 #scales,
-        *[28,4096,32,34]uint8 #projection, *[28,2,128]float32 #headscales,
-        *[28,1024,64,34]uint8 #attention,
-        *[28,3072,32,34]uint8 #gate, *[28,3072,32,34]uint8 #expansion,
-        *[28,1024,96,34]uint8 #contraction, *[151936,32,34]uint8 #classifier,
-        *[512]int64 #tokens, *int64 #position, *int64 #rows
-    ) -> (
-        inplace *[28,2,512,8,128]float32 #cache,
-        inplace *deepx/models/qwen3/Activations/ #state, optional *[151936]float32 #scores
-    ) {
-        qwen3/_embedding(*embedding, *tokens, *position, *rows) -> (*state)/hidden
-        layer:int64 = 0
-        while (layer < 28) {
-            qwen3/_attention_norm(*scales, layer, *rows, (*state)/hidden) -> (*state)/normalized
-            qwen3/_project(*projection, layer, *rows, (*state)/normalized) -> (*state)/projected
-            qwen3/_rotary(*headscales, (*state)/projected, layer, *position, *rows) -> (*state)/query, *cache
-            qwen3/_attention((*state)/query, *cache, layer, *position, *rows) -> (*state)/context
-            qwen3/_attention_residual(*attention, layer, *rows, (*state)/context, (*state)/hidden) -> (*state)/residual
-            qwen3/_feedforward_norm(*scales, layer, *rows, (*state)/residual) -> (*state)/normalized
-            qwen3/_silu_product(*gate, *expansion, layer, *rows, (*state)/normalized) -> (*state)/product
-            qwen3/_feedforward_residual(*contraction, layer, *rows, (*state)/product, (*state)/residual) -> (*state)/hidden
-            layer = layer + 1
-        }
-        if (!isnullptr(scores)) {
-            qwen3/_final_norm(*scales, *rows, (*state)/hidden) -> (*state)/output
-            qwen3/_scores(*classifier, (*state)/output) -> *scores
-        }
-    }
-}
-```
-
-下表按权重总字节数升序排列。门投影和上投影各占一个键。8B 模型的分类器有独立权重，另两个模型的分类器和词嵌入共用一个键。
-
-| 模型 | 层数 | 查询头数 | 权重键数 | 权重总字节数 |
-| --- | ---: | ---: | ---: | ---: |
-| Qwen3-0.6B | 28 | 16 | 8 | 633,495,552 |
-| Qwen3-4B-Instruct-2507 | 36 | 32 | 8 | 4,274,448,384 |
-| Qwen3-8B | 36 | 32 | 9 | 8,703,561,728 |
