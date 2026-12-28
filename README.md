@@ -135,6 +135,95 @@ lib deepx/models/qwen3 {
 
 DeepSeek-R1-0528-Qwen3-8B 使用 YaRN。它与 Qwen3-8B 的张量形状一致，位置编码不同。发布读写码时，按模型配置给旋转频率分段插值，注意力缩放取 `attn_factor × (1 + 0.1 × ln(factor))`。本模型的 `factor` 为 4，缩放结果为 1。
 
+## 用 DFlash2 给 Qwen3-8B 提供候选词元
+
+`update` 取 Qwen3-8B 第 2、10、18、26、34 层的输入，按层拼接后写入草稿模型自己的注意力缓存。层号从 0 开始。下面用 512 个位置展示缓存的形状。
+
+`propose` 从一个已确定的词元和七个遮蔽位置出发，经五层双向注意力与前馈计算，复用 Qwen3-8B 的词嵌入和词表投影。每个位置先保留 16 个候选，再按前一个词元选出下一个。目标模型逐位验证这七个预测，遇到第一个分歧就采用目标模型的结果，余下候选作废。
+
+```kv
+lib deepx/models/dflash2 {
+    def Weights/ {
+        fusion:[4096,20480]uint16
+        scales:[12,4096]uint16
+        projection:[5,6144,4096]uint16
+        headscales:[5,2,128]uint16
+        attention:[5,4096,4096]uint16
+        expansion:[5,2,12288,4096]uint16
+        contraction:[5,4096,12288]uint16
+        coefficients:[5,2,1024,4096]uint16
+        shifts:[5,2,2,2,4096]uint16
+        selection:[256,4096]uint16
+        transitions:[2,151936,256]uint16
+    }
+
+    def Buffers/ {
+        cache:[5,2,512,8,128]float32
+        hidden:[32,4096]float32
+        normalized:[32,4096]float32
+        projected:[32,6144]float32
+        query:[32,32,128]float32
+        coefficients:[8,2,2,256]float32
+        mixed:[32,4096]float32
+        context:[32,4096]float32
+        product:[8,12288]float32
+        update:[8,4096]float32
+        output:[8,4096]float32
+        scores:[8,151936]float32
+        selection:[8,256]float32
+        shortlist:[7,149,16]uint64
+        finalists:[7,16]uint64
+    }
+
+    def update(
+        *deepx/models/dflash2/Weights/ #weights,
+        *[32,20480]float32 #features, *int64 #position, *int64 #rows
+    ) -> (inplace *deepx/models/dflash2/Buffers/ #state) {
+        dflash2/_fusion((*weights)/fusion, *rows, *features) -> (*state)/hidden
+        dflash2/_normalize((*weights)/scales, 11, *rows, (*state)/hidden) -> (*state)/normalized
+        layer:int64 = 0
+        while (layer < 5) {
+            dflash2/_history((*weights)/projection, layer, *rows, (*state)/normalized) -> (*state)/projected
+            dflash2/_cache((*weights)/headscales, (*state)/projected, layer, *position, *rows) -> (*state)/cache
+            layer = layer + 1
+        }
+    }
+
+    def propose(
+        *deepx/models/dflash2/Weights/ #weights,
+        *[151936,128,34]uint8 #embedding, *[151936,128,34]uint8 #classifier,
+        *int64 #anchor, *int64 #position, *int64 #begin
+    ) -> (inplace *deepx/models/dflash2/Buffers/ #state, inplace *[512]int64 #sequence) {
+        dflash2/_mask(*anchor) -> masked:[512]int64
+        qwen3/_embedding(*embedding, masked, 0, 8) -> (*state)/hidden
+        phase:int64 = 0
+        while (phase < 10) {
+            layer:int64 = phase ÷ 2
+            dflash2/_normalize((*weights)/scales, phase, 8, (*state)/hidden) -> (*state)/normalized
+            dflash2/_coefficients((*weights)/coefficients, phase, (*state)/normalized) -> (*state)/coefficients
+            dflash2/_mix((*weights)/shifts, phase, (*state)/normalized, (*state)/coefficients) -> (*state)/mixed
+            if (phase % 2 == 0) {
+                dflash2/_project((*weights)/projection, layer, (*state)/mixed) -> (*state)/projected
+                dflash2/_rotary((*weights)/headscales, (*state)/projected, layer, *position) -> (*state)/query, (*state)/cache
+                dflash2/_attention((*state)/query, (*state)/cache, layer, *begin, *position) -> (*state)/context
+                dflash2/_output((*weights)/attention, layer, (*state)/context) -> (*state)/update
+            } else {
+                dflash2/_silu_product((*weights)/expansion, layer, (*state)/mixed) -> (*state)/product
+                dflash2/_down((*weights)/contraction, layer, (*state)/product) -> (*state)/update
+            }
+            dflash2/_residual((*weights)/shifts, phase, (*state)/update, (*state)/coefficients) -> (*state)/hidden
+            phase = phase + 1
+        }
+        dflash2/_final_norm((*weights)/scales, (*state)/hidden) -> (*state)/output
+        dflash2/_selection((*weights)/selection, (*state)/output) -> (*state)/selection
+        qwen3/_verify_scores(*classifier, (*state)/output) -> (*state)/scores
+        dflash2/_shortlist((*state)/scores) -> (*state)/shortlist
+        dflash2/_merge((*state)/shortlist) -> (*state)/finalists
+        dflash2/_choose((*weights)/transitions, (*state)/scores, (*state)/selection, (*state)/finalists, *position) -> *sequence
+    }
+}
+```
+
 ## 一.deepx概述
 deepx一种以统一存算面为底座的深度学习计算框架,模型函数可以通过简单的数学形式进行表达为计算图，计算图可以写入到统一存算面的存储空间，被统一存算面的调度执行器自动执行，你也可以按照统一存算面的协议，实现自己的执行器，例如dataloader的数据处理执行器是训练用户必须自己实现的。
 
