@@ -2,37 +2,51 @@
 
 ## 用 KVLang 表达 Qwen2 的前向计算
 
-下面的 `forward` 在 Qwen2.5-0.5B-Instruct 上处理 1、2、4、8、16 或 32 个词元。调用者提供权重、词元序列、起始位置、处理行数和当前会话的键值缓存。预填充时可把最后一个写参留空 `_`，跳过词表投影。需要预测下一个词元时才绑定 `scores`。
+下面的 `forward` 在 Qwen2.5-0.5B-Instruct 上处理 1、2、4、8、16 或 32 个词元。调用者提供权重、词元序列、起始位置、处理行数、当前会话的键值缓存和本次请求的中间张量组 `state/`。预填充时可把最后一个写参留空 `_`，跳过词表投影。需要预测下一个词元时才绑定 `scores`。
 
 ```kv
 lib deepx/models/qwen2 {
+    def Activations/ {
+        hidden:[32,896]float32
+        normalized:[32,896]float32
+        projected:[32,1152]float32
+        query:[32,14,64]float32
+        context:[32,896]float32
+        residual:[32,896]float32
+        product:[32,4864]float32
+        output:[896]float32
+    }
+
     def forward(
         *[494032768]uint16 #weights, *[512]int64 #tokens, *int64 #position, *int64 #rows
     ) -> (
-        inplace *[24,2,512,2,64]float32 #cache, optional *[151936]float32 #scores
+        inplace *[24,2,512,2,64]float32 #cache,
+        inplace *deepx/models/qwen2/Activations/ #state, optional *[151936]float32 #scores
     ) {
-        qwen2/_embedding(*weights, *tokens, *position, *rows) -> hidden:[32,896]float32
+        qwen2/_embedding(*weights, *tokens, *position, *rows) -> (*state)/hidden
         layer:int64 = 0
         while (layer < 24) {
-            qwen2/_attention_norm(*weights, layer, *rows, hidden) -> normalized:[32,896]float32
-            qwen2/_project(*weights, layer, *rows, normalized) -> projected:[32,1152]float32
-            qwen2/_rotary(projected, layer, *position, *rows) -> query:[32,14,64]float32, *cache
-            qwen2/_attention(query, *cache, layer, *position, *rows) -> context:[32,896]float32
-            qwen2/_attention_residual(*weights, layer, *rows, context, hidden) -> residual:[32,896]float32
-            qwen2/_feedforward_norm(*weights, layer, *rows, residual) -> normalized
-            qwen2/_silu_product(*weights, layer, *rows, normalized) -> product:[32,4864]float32
-            qwen2/_feedforward_residual(*weights, layer, *rows, product, residual) -> hidden
+            qwen2/_attention_norm(*weights, layer, *rows, (*state)/hidden) -> (*state)/normalized
+            qwen2/_project(*weights, layer, *rows, (*state)/normalized) -> (*state)/projected
+            qwen2/_rotary((*state)/projected, layer, *position, *rows) -> (*state)/query, *cache
+            qwen2/_attention((*state)/query, *cache, layer, *position, *rows) -> (*state)/context
+            qwen2/_attention_residual(*weights, layer, *rows, (*state)/context, (*state)/hidden) -> (*state)/residual
+            qwen2/_feedforward_norm(*weights, layer, *rows, (*state)/residual) -> (*state)/normalized
+            qwen2/_silu_product(*weights, layer, *rows, (*state)/normalized) -> (*state)/product
+            qwen2/_feedforward_residual(*weights, layer, *rows, (*state)/product, (*state)/residual) -> (*state)/hidden
             layer = layer + 1
         }
         if (!isnullptr(scores)) {
-            qwen2/_final_norm(*weights, *rows, hidden) -> output:[896]float32
-            qwen2/_scores(*weights, output) -> *scores
+            qwen2/_final_norm(*weights, *rows, (*state)/hidden) -> (*state)/output
+            qwen2/_scores(*weights, (*state)/output) -> *scores
         }
     }
 }
 ```
 
-这个实验使用 512 个位置。权重按原有 bfloat16 位模式打包为 `uint16` 数组，缓存的五个维度依次是层、键或值、位置、键值头和头内分量。`inplace` 让每一层更新同一个缓存键。提示词通过 `cuda/_h2d` 显式上传一次。权重、缓存和中间张量驻留显存，预测时只用 `cuda/_d2h` 回传选中的词元。
+这个实验使用 512 个位置。权重按原有 bfloat16 位模式打包为 `uint16` 数组，缓存的五个维度依次是层、键或值、位置、键值头和头内分量。`inplace` 让每一层更新同一个缓存键。
+
+调用者在生成函数的栈上声明 `state/:deepx/models/qwen2/Activations/`，同一次请求的预填充与逐词解码共用这组中间张量。请求结束时释放 `state/`，会话保留缓存。提示词通过 `cuda/_h2d` 显式上传一次。权重、缓存和中间张量驻留显存，预测时只用 `cuda/_d2h` 回传选中的词元。
 
 执行前需要发布相应的 `qwen2/_*` 读写码，并在 KVSpace 中绑定实参。模型只描述各层关系，CUDA 实现、分词和采样由模型外部提供。
 
