@@ -1,5 +1,41 @@
 # deepx
 
+## 用 KVLang 表达 Qwen2 的前向计算
+
+下面的 `forward` 在 Qwen2.5-0.5B-Instruct 上每次接收一个词元。调用者提供权重、位置和当前会话的键值缓存。预填充时把最后一个写参留空 `_`，可跳过词表投影。需要预测下一个词元时才绑定 `scores`。
+
+```kv
+lib deepx/models/qwen2 {
+    def forward(
+        *[494032768]uint16 #weights, *int64 #token, *int64 #position
+    ) -> (
+        inplace *[24,2,512,2,64]float32 #cache, optional *[151936]float32 #scores
+    ) {
+        qwen2/_embedding(*weights, *token) -> hidden:[896]float32
+        layer:int64 = 0
+        while (layer < 24) {
+            qwen2/_attention_norm(*weights, layer, hidden) -> normalized:[896]float32
+            qwen2/_project(*weights, layer, normalized) -> projected:[1152]float32
+            qwen2/_rotary(projected, layer, *position) -> query:[14,64]float32, *cache
+            qwen2/_attention(query, *cache, layer, *position) -> context:[896]float32
+            qwen2/_attention_residual(*weights, layer, context, hidden) -> residual:[896]float32
+            qwen2/_feedforward_norm(*weights, layer, residual) -> normalized
+            qwen2/_silu_product(*weights, layer, normalized) -> product:[4864]float32
+            qwen2/_feedforward_residual(*weights, layer, product, residual) -> hidden
+            layer = layer + 1
+        }
+        if (!isnullptr(scores)) {
+            qwen2/_final_norm(*weights, hidden) -> output:[896]float32
+            qwen2/_scores(*weights, output) -> *scores
+        }
+    }
+}
+```
+
+这个实验使用 512 个位置。权重按原有 bfloat16 位模式打包为 `uint16` 数组，缓存的五个维度依次是层、键或值、位置、键值头和头内分量。`inplace` 让每一层更新同一个缓存键。权重、缓存和中间张量驻留显存，获取预测时只需显式回传选中的词元。
+
+执行前需要发布相应的 `qwen2/_*` 读写码，并在 KVSpace 中绑定实参。模型只描述各层关系，CUDA 实现、分词和采样由模型外部提供。
+
 ## 一.deepx概述
 deepx一种以统一存算面为底座的深度学习计算框架,模型函数可以通过简单的数学形式进行表达为计算图，计算图可以写入到统一存算面的存储空间，被统一存算面的调度执行器自动执行，你也可以按照统一存算面的协议，实现自己的执行器，例如dataloader的数据处理执行器是训练用户必须自己实现的。
 
