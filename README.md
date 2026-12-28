@@ -6,6 +6,16 @@
 
 ```kv
 lib deepx/models/qwen2 {
+    def Weights/ {
+        embedding:[151936,896]uint16
+        scales:[49,896]uint16
+        projection:[24,1152,896]uint16
+        bias:[24,1152]uint16
+        attention:[24,896,896]uint16
+        expansion:[24,2,4864,896]uint16
+        contraction:[24,896,4864]uint16
+    }
+
     def Activations/ {
         hidden:[32,896]float32
         normalized:[32,896]float32
@@ -18,37 +28,34 @@ lib deepx/models/qwen2 {
     }
 
     def forward(
-        *[151936,896]uint16 #embedding, *[49,896]uint16 #scales,
-        *[24,1152,896]uint16 #projection, *[24,1152]uint16 #bias,
-        *[24,896,896]uint16 #attention, *[24,2,4864,896]uint16 #expansion,
-        *[24,896,4864]uint16 #contraction, *[151936,896]uint16 #classifier,
+        *deepx/models/qwen2/Weights/ #weights,
         *[512]int64 #tokens, *int64 #position, *int64 #rows
     ) -> (
         inplace *[24,2,512,2,64]float32 #cache,
         inplace *deepx/models/qwen2/Activations/ #state, optional *[151936]float32 #scores
     ) {
-        qwen2/_embedding(*embedding, *tokens, *position, *rows) -> (*state)/hidden
+        qwen2/_embedding((*weights)/embedding, *tokens, *position, *rows) -> (*state)/hidden
         layer:int64 = 0
         while (layer < 24) {
-            qwen2/_attention_norm(*scales, layer, *rows, (*state)/hidden) -> (*state)/normalized
-            qwen2/_project(*projection, *bias, layer, *rows, (*state)/normalized) -> (*state)/projected
+            qwen2/_attention_norm((*weights)/scales, layer, *rows, (*state)/hidden) -> (*state)/normalized
+            qwen2/_project((*weights)/projection, (*weights)/bias, layer, *rows, (*state)/normalized) -> (*state)/projected
             qwen2/_rotary((*state)/projected, layer, *position, *rows) -> (*state)/query, *cache
             qwen2/_attention((*state)/query, *cache, layer, *position, *rows) -> (*state)/context
-            qwen2/_attention_residual(*attention, layer, *rows, (*state)/context, (*state)/hidden) -> (*state)/residual
-            qwen2/_feedforward_norm(*scales, layer, *rows, (*state)/residual) -> (*state)/normalized
-            qwen2/_silu_product(*expansion, layer, *rows, (*state)/normalized) -> (*state)/product
-            qwen2/_feedforward_residual(*contraction, layer, *rows, (*state)/product, (*state)/residual) -> (*state)/hidden
+            qwen2/_attention_residual((*weights)/attention, layer, *rows, (*state)/context, (*state)/hidden) -> (*state)/residual
+            qwen2/_feedforward_norm((*weights)/scales, layer, *rows, (*state)/residual) -> (*state)/normalized
+            qwen2/_silu_product((*weights)/expansion, layer, *rows, (*state)/normalized) -> (*state)/product
+            qwen2/_feedforward_residual((*weights)/contraction, layer, *rows, (*state)/product, (*state)/residual) -> (*state)/hidden
             layer = layer + 1
         }
         if (!isnullptr(scores)) {
-            qwen2/_final_norm(*scales, *rows, (*state)/hidden) -> (*state)/output
-            qwen2/_scores(*classifier, (*state)/output) -> *scores
+            qwen2/_final_norm((*weights)/scales, *rows, (*state)/hidden) -> (*state)/output
+            qwen2/_scores((*weights)/embedding, (*state)/output) -> *scores
         }
     }
 }
 ```
 
-权重按用途分组。每个键对应一个 compactarray，`uint16` 保留 bfloat16 的原始位。Qwen2.5 的 `embedding` 与 `classifier` 两个读参绑定同一个原键，只需上传一次词嵌入。DeepSeek-R1-Distill 的这两个读参各有自己的权重。
+所有权重通过一个 `Weights/` 读参绑定。每个字段指向一个 compactarray，`uint16` 保留 bfloat16 的原始位。Qwen2.5 的词嵌入和词表投影共用 `(*weights)/embedding`。DeepSeek-R1-Distill 另有 `classifier` 字段。下表按权重总字节数升序排列。
 
 | 模型 | 层数 | 每个注意力头的宽度 | 权重键数 | 权重总字节数 |
 | --- | ---: | ---: | ---: | ---: |
@@ -67,6 +74,17 @@ lib deepx/models/qwen2 {
 
 ```kv
 lib deepx/models/qwen3 {
+    def Weights/ {
+        embedding:[151936,32,34]uint8
+        scales:[57,1024]float32
+        projection:[28,4096,32,34]uint8
+        headscales:[28,2,128]float32
+        attention:[28,1024,64,34]uint8
+        gate:[28,3072,32,34]uint8
+        expansion:[28,3072,32,34]uint8
+        contraction:[28,1024,96,34]uint8
+    }
+
     def Activations/ {
         hidden:[32,1024]float32
         normalized:[32,1024]float32
@@ -79,32 +97,28 @@ lib deepx/models/qwen3 {
     }
 
     def forward(
-        *[151936,32,34]uint8 #embedding, *[57,1024]float32 #scales,
-        *[28,4096,32,34]uint8 #projection, *[28,2,128]float32 #headscales,
-        *[28,1024,64,34]uint8 #attention,
-        *[28,3072,32,34]uint8 #gate, *[28,3072,32,34]uint8 #expansion,
-        *[28,1024,96,34]uint8 #contraction, *[151936,32,34]uint8 #classifier,
+        *deepx/models/qwen3/Weights/ #weights,
         *[512]int64 #tokens, *int64 #position, *int64 #rows
     ) -> (
         inplace *[28,2,512,8,128]float32 #cache,
         inplace *deepx/models/qwen3/Activations/ #state, optional *[151936]float32 #scores
     ) {
-        qwen3/_embedding(*embedding, *tokens, *position, *rows) -> (*state)/hidden
+        qwen3/_embedding((*weights)/embedding, *tokens, *position, *rows) -> (*state)/hidden
         layer:int64 = 0
         while (layer < 28) {
-            qwen3/_attention_norm(*scales, layer, *rows, (*state)/hidden) -> (*state)/normalized
-            qwen3/_project(*projection, layer, *rows, (*state)/normalized) -> (*state)/projected
-            qwen3/_rotary(*headscales, (*state)/projected, layer, *position, *rows) -> (*state)/query, *cache
+            qwen3/_attention_norm((*weights)/scales, layer, *rows, (*state)/hidden) -> (*state)/normalized
+            qwen3/_project((*weights)/projection, layer, *rows, (*state)/normalized) -> (*state)/projected
+            qwen3/_rotary((*weights)/headscales, (*state)/projected, layer, *position, *rows) -> (*state)/query, *cache
             qwen3/_attention((*state)/query, *cache, layer, *position, *rows) -> (*state)/context
-            qwen3/_attention_residual(*attention, layer, *rows, (*state)/context, (*state)/hidden) -> (*state)/residual
-            qwen3/_feedforward_norm(*scales, layer, *rows, (*state)/residual) -> (*state)/normalized
-            qwen3/_silu_product(*gate, *expansion, layer, *rows, (*state)/normalized) -> (*state)/product
-            qwen3/_feedforward_residual(*contraction, layer, *rows, (*state)/product, (*state)/residual) -> (*state)/hidden
+            qwen3/_attention_residual((*weights)/attention, layer, *rows, (*state)/context, (*state)/hidden) -> (*state)/residual
+            qwen3/_feedforward_norm((*weights)/scales, layer, *rows, (*state)/residual) -> (*state)/normalized
+            qwen3/_silu_product((*weights)/gate, (*weights)/expansion, layer, *rows, (*state)/normalized) -> (*state)/product
+            qwen3/_feedforward_residual((*weights)/contraction, layer, *rows, (*state)/product, (*state)/residual) -> (*state)/hidden
             layer = layer + 1
         }
         if (!isnullptr(scores)) {
-            qwen3/_final_norm(*scales, *rows, (*state)/hidden) -> (*state)/output
-            qwen3/_scores(*classifier, (*state)/output) -> *scores
+            qwen3/_final_norm((*weights)/scales, *rows, (*state)/hidden) -> (*state)/output
+            qwen3/_scores((*weights)/embedding, (*state)/output) -> *scores
         }
     }
 }
