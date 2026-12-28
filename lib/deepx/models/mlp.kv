@@ -1,0 +1,11 @@
+lib deepx/models/mlp {
+    def forward(
+        *[2]float64 #input,
+        *[4,2]float64 #hidden_weight, *[4]float64 #hidden_bias,
+        *[1,4]float64 #output_weight, *[1]float64 #output_bias
+    ) -> (*[1]float64 #output) {
+        deepx/layers/linear2x4(*input, *hidden_weight, *hidden_bias) -> hidden:[4]float64
+        deepx/layers/relu4(hidden) -> activated:[4]float64
+        deepx/layers/linear4x1(activated, *output_weight, *output_bias) -> *output
+    }
+}
