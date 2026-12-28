@@ -18,33 +18,44 @@ lib deepx/models/qwen2 {
     }
 
     def forward(
-        *[494032768]uint16 #weights, *[512]int64 #tokens, *int64 #position, *int64 #rows
+        *[151936,896]uint16 #embedding, *[49,896]uint16 #scales,
+        *[24,1152,896]uint16 #projection, *[24,1152]uint16 #bias,
+        *[24,896,896]uint16 #attention, *[24,2,4864,896]uint16 #expansion,
+        *[24,896,4864]uint16 #contraction, *[151936,896]uint16 #classifier,
+        *[512]int64 #tokens, *int64 #position, *int64 #rows
     ) -> (
         inplace *[24,2,512,2,64]float32 #cache,
         inplace *deepx/models/qwen2/Activations/ #state, optional *[151936]float32 #scores
     ) {
-        qwen2/_embedding(*weights, *tokens, *position, *rows) -> (*state)/hidden
+        qwen2/_embedding(*embedding, *tokens, *position, *rows) -> (*state)/hidden
         layer:int64 = 0
         while (layer < 24) {
-            qwen2/_attention_norm(*weights, layer, *rows, (*state)/hidden) -> (*state)/normalized
-            qwen2/_project(*weights, layer, *rows, (*state)/normalized) -> (*state)/projected
+            qwen2/_attention_norm(*scales, layer, *rows, (*state)/hidden) -> (*state)/normalized
+            qwen2/_project(*projection, *bias, layer, *rows, (*state)/normalized) -> (*state)/projected
             qwen2/_rotary((*state)/projected, layer, *position, *rows) -> (*state)/query, *cache
             qwen2/_attention((*state)/query, *cache, layer, *position, *rows) -> (*state)/context
-            qwen2/_attention_residual(*weights, layer, *rows, (*state)/context, (*state)/hidden) -> (*state)/residual
-            qwen2/_feedforward_norm(*weights, layer, *rows, (*state)/residual) -> (*state)/normalized
-            qwen2/_silu_product(*weights, layer, *rows, (*state)/normalized) -> (*state)/product
-            qwen2/_feedforward_residual(*weights, layer, *rows, (*state)/product, (*state)/residual) -> (*state)/hidden
+            qwen2/_attention_residual(*attention, layer, *rows, (*state)/context, (*state)/hidden) -> (*state)/residual
+            qwen2/_feedforward_norm(*scales, layer, *rows, (*state)/residual) -> (*state)/normalized
+            qwen2/_silu_product(*expansion, layer, *rows, (*state)/normalized) -> (*state)/product
+            qwen2/_feedforward_residual(*contraction, layer, *rows, (*state)/product, (*state)/residual) -> (*state)/hidden
             layer = layer + 1
         }
         if (!isnullptr(scores)) {
-            qwen2/_final_norm(*weights, *rows, (*state)/hidden) -> (*state)/output
-            qwen2/_scores(*weights, (*state)/output) -> *scores
+            qwen2/_final_norm(*scales, *rows, (*state)/hidden) -> (*state)/output
+            qwen2/_scores(*classifier, (*state)/output) -> *scores
         }
     }
 }
 ```
 
-这个实验使用 512 个位置。权重按原有 bfloat16 位模式打包为 `uint16` 数组，缓存的五个维度依次是层、键或值、位置、键值头和头内分量。`inplace` 让每一层更新同一个缓存键。
+权重按用途分组。每个键对应一个 compactarray，`uint16` 保留 bfloat16 的原始位。Qwen2.5 的 `embedding` 与 `classifier` 两个读参绑定同一个原键，只需上传一次词嵌入。DeepSeek 的这两个读参各有自己的权重。
+
+| 模型 | 层数 | 每个注意力头的宽度 | 权重键数 | 权重总字节数 |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen2.5-0.5B-Instruct | 24 | 64 | 7 | 988,065,536 |
+| DeepSeek-R1-Distill-Qwen-1.5B | 28 | 128 | 8 | 3,554,176,000 |
+
+上面的源码写出第一种模型的具体形状。第二种模型复用同一层结构，实验程序在交给 layout 之前按模型配置确定参数形状和循环层数。两种配置都为每个会话预留 512 个位置。缓存的五个维度依次是层、键或值、位置、键值头和头内分量。`inplace` 让每一层更新同一个缓存键。
 
 调用者在生成函数的栈上声明 `state/:deepx/models/qwen2/Activations/`，同一次请求的预填充与逐词解码共用这组中间张量。请求结束时释放 `state/`，会话保留缓存。提示词通过 `cuda/_h2d` 显式上传一次。权重、缓存和中间张量驻留显存，预测时只用 `cuda/_d2h` 回传选中的词元。
 
