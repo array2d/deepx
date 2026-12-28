@@ -135,6 +135,73 @@ lib deepx/models/qwen3 {
 
 DeepSeek-R1-0528-Qwen3-8B 使用 YaRN。它与 Qwen3-8B 的张量形状一致，位置编码不同。发布读写码时，按模型配置给旋转频率分段插值，注意力缩放取 `attn_factor × (1 + 0.1 × ln(factor))`。本模型的 `factor` 为 4，缩放结果为 1。
 
+## 从分片权重生成 Qwen2 和 Llama 的读写码输入
+
+两个蒸馏模型的原始权重都分成两个 safetensors 文件。发布时按索引读取 bfloat16 张量，矩阵转为 Q8_0，归一化系数与注意力偏置转为 `float32`。表中按显存中的权重总字节数升序排列，不含会话缓存和中间张量。
+
+| 模型 | 源张量数 | 权重键数 | 词表大小 | 权重总字节数 |
+| --- | ---: | ---: | ---: | ---: |
+| DeepSeek-R1-Distill-Qwen-7B | 339 | 9 | 152064 | 8,092,571,648 |
+| DeepSeek-R1-Distill-Llama-8B | 291 | 8 | 128256 | 8,532,934,656 |
+
+Qwen-7B 沿用 Qwen2 的层结构，保留注意力偏置，门投影和上投影分别绑定。Llama 没有这项偏置，`_project` 也少一个读参。
+
+## 用 KVLang 表达 Llama 的前向计算
+
+DeepSeek-R1-Distill-Llama-8B 使用 32 层、32 个查询头和 8 个键值头。词嵌入和词表投影各有一份权重。每个注意力头宽 128，旋转位置编码按 Llama 3 的规则调整不同频率。这里按 32 个权重一组表示矩阵，缩放因子和量化值一起占 34 字节。归一化向量保留 `float32`。
+
+```kv
+lib deepx/models/llama {
+    def Weights/ {
+        embedding:[128256,128,34]uint8
+        classifier:[128256,128,34]uint8
+        scales:[65,4096]float32
+        projection:[32,6144,128,34]uint8
+        attention:[32,4096,128,34]uint8
+        gate:[32,14336,128,34]uint8
+        expansion:[32,14336,128,34]uint8
+        contraction:[32,4096,448,34]uint8
+    }
+
+    def Activations/ {
+        hidden:[32,4096]float32
+        normalized:[32,4096]float32
+        projected:[32,6144]float32
+        query:[32,32,128]float32
+        context:[32,4096]float32
+        residual:[32,4096]float32
+        product:[32,14336]float32
+        output:[4096]float32
+    }
+
+    def forward(
+        *deepx/models/llama/Weights/ #weights,
+        *[512]int64 #tokens, *int64 #position, *int64 #rows
+    ) -> (
+        inplace *[32,2,512,8,128]float32 #cache,
+        inplace *deepx/models/llama/Activations/ #state, optional *[128256]float32 #scores
+    ) {
+        llama/_embedding((*weights)/embedding, *tokens, *position, *rows) -> (*state)/hidden
+        layer:int64 = 0
+        while (layer < 32) {
+            llama/_attention_norm((*weights)/scales, layer, *rows, (*state)/hidden) -> (*state)/normalized
+            llama/_project((*weights)/projection, layer, *rows, (*state)/normalized) -> (*state)/projected
+            llama/_rotary((*state)/projected, layer, *position, *rows) -> (*state)/query, *cache
+            llama/_attention((*state)/query, *cache, layer, *position, *rows) -> (*state)/context
+            llama/_attention_residual((*weights)/attention, layer, *rows, (*state)/context, (*state)/hidden) -> (*state)/residual
+            llama/_feedforward_norm((*weights)/scales, layer, *rows, (*state)/residual) -> (*state)/normalized
+            llama/_silu_product((*weights)/gate, (*weights)/expansion, layer, *rows, (*state)/normalized) -> (*state)/product
+            llama/_feedforward_residual((*weights)/contraction, layer, *rows, (*state)/product, (*state)/residual) -> (*state)/hidden
+            layer = layer + 1
+        }
+        if (!isnullptr(scores)) {
+            llama/_final_norm((*weights)/scales, *rows, (*state)/hidden) -> (*state)/output
+            llama/_scores((*weights)/classifier, (*state)/output) -> *scores
+        }
+    }
+}
+```
+
 ## 用 DFlash2 给 Qwen3-8B 提供候选词元
 
 `update` 取 Qwen3-8B 第 2、10、18、26、34 层的输入，按层拼接后写入草稿模型自己的注意力缓存。层号从 0 开始。下面用 512 个位置展示缓存的形状。
