@@ -2711,11 +2711,10 @@ def attach_draft(program):
             index -> begin:int64""")
         .replace("end:int64 = length", "end:int64 = length\n            assist:bool = !replay && *draft_cost > 0 && *limit > 8")
         .replace("*prompt, index, *batch)", "*prompt, index, *batch, assist)")
-        .replace("                if ((replay && index + 8 <= end) || repeat > 0) {", """                draft:bool = assist && repeat == 0 && produced > 0
-                if (draft) {
+        .replace("                if ((replay && index + 8 <= end) || repeat > 0) {", """                if (assist) {
                     assist = produced + 8 <= *limit && model_accepted >= (model_proposed ÷ 7) × (*draft_cost - 1)
-                    draft = assist
                 }
+                draft:bool = assist && repeat == 0 && produced > 0
                 if (draft) {
                     deepx/model/dflash2/propose((*weights)/draft/, (*weights)/embedding, (*weights)/classifier, token, index, begin) -> state/draft/, sequence
                     model_proposed = model_proposed + 7
