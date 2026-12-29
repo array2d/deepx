@@ -1,11 +1,12 @@
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import ctypes
 from dataclasses import replace
 from itertools import product
 import json
 from math import isclose
 from pathlib import Path
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -233,6 +234,38 @@ def check_lessons(store, pytorch):
     return losses
 
 
+def measure_forward(store, data, profiler, directory):
+    inputs = data.get("sample/input") + b"".join(data.get("loaded/" + field) for field in fields)
+    bindings = []
+    for number, (value,) in enumerate(struct.iter_unpack("8s", inputs)):
+        key = f"feature{number}"
+        data.put(key, value, "float64")
+        bindings.append("--read=/test/" + key)
+    for entry, operations in (
+        ("evaluate", ("_linear2x4", "_relu4", "_linear4x1")),
+        ("evaluate_partial", ("_linear_relu2x4", "_linear4x1")),
+        ("evaluate_entire", ("_linear_relu_linear2x4x1",)),
+    ):
+        trace = directory / entry
+        command = [profiler, "--export-profile", trace, tools / "kvlang", "run", store, "/lib/" + entry,
+                   *bindings, "--write=/test/" + entry]
+        with tempfile.TemporaryFile(mode="w+") as report:
+            with test.holder(store, report):
+                subprocess.run(command, check=True, timeout=60)
+            report.seek(0)
+            statistics = dict(item.split("=") for item in report.read().split()[2:])
+        assert struct.unpack("<d", data.get(entry)) == (10.5,)
+        transfers, activities = inference.device_activities(trace)
+        assert sorted(transfers) == sorted([(1, 16), (1, 64), (1, 32), (1, 32), (1, 8), (2, 8)]), transfers
+        assert activities == dict.fromkeys(operations, 1), activities
+        assert int(statistics["allocations"]) == int(statistics["released"]) == 5 + len(operations), statistics
+        assert int(statistics["peak_tensor_bytes"]) == 160 + 32 * (len(operations) - 1), statistics
+        assert int(statistics["peak_capacity_bytes"]) >= int(statistics["peak_tensor_bytes"]), statistics
+        with closing(sqlite3.connect(trace)) as profile:
+            duration = profile.execute("SELECT sum(end-start) FROM CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL").fetchone()[0]
+        print(f"PASS {entry}, {activities}, 152 bytes uploaded, 8 bytes downloaded, {duration} ns, {statistics}")
+
+
 def check_cuda(profiler):
     with tempfile.TemporaryDirectory() as directory:
         store = f"shm://{directory}/library"
@@ -247,17 +280,11 @@ def check_cuda(profiler):
             load_sample(store, data)
             command = [tools / "kvlang", "run", store, "/lib/tutorial/cuda_predict", "--read=/test/loaded/",
                        "--read=/test/sample/input", "--write=/test/prediction"]
-            trace = Path(directory) / "prediction"
-            if profiler:
-                command = [profiler, "--export-profile", trace, *command]
             with test.holder(store):
                 subprocess.run(command, check=True, timeout=60)
             assert struct.unpack("<d", data.get("prediction")) == (10.5,)
             if profiler:
-                transfers, activities = inference.device_activities(trace)
-                assert sorted(transfers) == sorted([(1, 16), (1, 64), (1, 32), (1, 32), (1, 8), (2, 8)]), transfers
-                assert activities == {"_linear2x4": 1, "_relu4": 1, "_linear4x1": 1}, activities
-                print(f"PASS {activities}, 152 bytes uploaded, 8 bytes downloaded")
+                measure_forward(store, data, profiler, Path(directory))
             print("PASS Safetensors to CUDA, prediction 10.5", flush=True)
 
 
