@@ -1,4 +1,19 @@
 lib deepx/model/dflash2 {
+    def start(*bool #replay, *int64 #cost, *int64 #limit) -> (*bool #enabled, *int64 #proposed, *int64 #accepted) {
+        !*replay && *cost > 0 && *limit > 8 -> *enabled
+        0 -> *proposed
+        0 -> *accepted
+    }
+
+    def schedule(
+        *int64 #limit, *int64 #produced, *int64 #cost, *int64 #proposed, *int64 #accepted, *int64 #repeat
+    ) -> (inplace *bool #enabled, *bool #draft) {
+        if (*enabled) {
+            *produced + 8 <= *limit && *accepted >= (*proposed ÷ 7) × (*cost - 1) -> *enabled
+        }
+        *enabled && *repeat == 0 && *produced > 0 -> *draft
+    }
+
     def Buffers/ {
         cache:[5,2,512,8,128]float32
         hidden:[32,4096]float32
@@ -33,7 +48,7 @@ lib deepx/model/dflash2 {
         *deepx/model/dflash2/Weights/ #weights,
         *[151936,128,34]uint8 #embedding, *[151936,128,34]uint8 #classifier,
         *int64 #anchor, *int64 #position, *int64 #begin
-    ) -> (inplace *deepx/model/dflash2/Buffers/ #state, inplace *[512]int64 #sequence) {
+    ) -> (inplace *deepx/model/dflash2/Buffers/ #state, inplace *[512]int64 #sequence, inplace *int64 #proposed) {
         dflash2/_mask(*anchor) -> masked:[512]int64
         qwen3/_embedding(*embedding, masked, 0, 8) -> (*state)/hidden
         phase:int64 = 0
@@ -60,5 +75,6 @@ lib deepx/model/dflash2 {
         dflash2/_shortlist((*state)/scores) -> (*state)/shortlist
         dflash2/_merge((*state)/shortlist) -> (*state)/finalists
         dflash2/_choose((*weights)/transitions, (*state)/scores, (*state)/selection, (*state)/finalists, *position) -> *sequence
+        *proposed + 7 -> *proposed
     }
 }

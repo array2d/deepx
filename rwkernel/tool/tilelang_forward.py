@@ -2705,19 +2705,12 @@ def attach_draft(program):
         .replace("*sequence, index, rows) -> *cache", "*sequence, index, rows, *collect) -> *cache")
         .replace("*prompt, 0, *batch)", "*prompt, 0, *batch, false)")
         .replace("*int64 #lookup, *[]int64 #grammar", "*int64 #lookup, *int64 #draft_cost, *[]int64 #grammar")
-        .replace("*position -> previous:int64", """*position -> previous:int64
-            model_proposed:int64 = 0
-            model_accepted:int64 = 0
-            index -> begin:int64""")
-        .replace("end:int64 = length", "end:int64 = length\n            assist:bool = !replay && *draft_cost > 0 && *limit > 8")
+        .replace("*position -> previous:int64", "*position -> previous:int64\n            index -> begin:int64")
+        .replace("end:int64 = length", "end:int64 = length\n            deepx/model/dflash2/start(replay, *draft_cost, *limit) -> assist:bool, model_proposed:int64, model_accepted:int64")
         .replace("*prompt, index, *batch)", "*prompt, index, *batch, assist)")
-        .replace("                if ((replay && index + 8 <= end) || repeat > 0) {", """                if (assist) {
-                    assist = produced + 8 <= *limit && model_accepted >= (model_proposed ÷ 7) × (*draft_cost - 1)
-                }
-                draft:bool = assist && repeat == 0 && produced > 0
+        .replace("                if ((replay && index + 8 <= end) || repeat > 0) {", """                deepx/model/dflash2/schedule(*limit, produced, *draft_cost, model_proposed, model_accepted, repeat) -> assist, draft:bool
                 if (draft) {
-                    deepx/model/dflash2/propose((*weights)/draft/, (*weights)/embedding, (*weights)/classifier, token, index, begin) -> state/draft/, sequence
-                    model_proposed = model_proposed + 7
+                    deepx/model/dflash2/propose((*weights)/draft/, (*weights)/embedding, (*weights)/classifier, token, index, begin) -> state/draft/, sequence, model_proposed
                 }
                 if ((replay && index + 8 <= end) || repeat > 0 || draft) {""")
         .replace("sequence, index, 8) -> *cache", "sequence, index, 8, assist) -> *cache")
