@@ -1008,7 +1008,54 @@ def checkpoint_files(directory, geometry, names):
     return [(directory / filename, {name for name in names if mapping[name] == filename}) for filename in filenames]
 
 
-def checkpoint_arrays(library, directory, geometry):
+def reference_locations(path):
+    if path.suffix == ".gguf":
+        import gguf
+
+        for tensor in gguf.GGUFReader(path).tensors:
+            yield tensor.name, (tensor.tensor_type.name, tuple(tensor.shape[::-1]), tensor.data_offset, tensor.n_bytes)
+        return
+
+    from safetensors import safe_open
+
+    with path.open("rb") as file:
+        length = struct.unpack("<Q", file.read(8))[0]
+        entries = json.loads(file.read(length))
+    with safe_open(path, framework="numpy") as reader:
+        for name in reader.keys():
+            tensor = reader.get_slice(name)
+            begin, end = entries[name]["data_offsets"]
+            yield name, (tensor.get_dtype(), tuple(tensor.get_shape()), length + 8 + begin, end - begin)
+
+
+def verify_weights(library, directory):
+    import numpy as np
+    from tutorial.cuda import test
+
+    models = [(library.geometry, directory)]
+    if library.geometry.draft:
+        models.append((library.geometry.draft, library.geometry.draft.directory))
+    with test.execution_channel(library.connection) as submit:
+        loader = replace(library, submit=submit)
+        for geometry, source in models:
+            arrays = checkpoint_arrays(loader, source, geometry, verify=True)
+            print(f"{source.name}: verified {len(arrays)} tensor names, types, shapes and file ranges")
+            if geometry.family in ("qwen2", "llama"):
+                import gguf
+
+                name = geometry.parameters["embedding"][0][0]
+                words = arrays[name][: 1 << 23]
+                result = np.empty(words.size // 32 * 34, dtype=np.uint8)
+                count = quantize(loader, geometry.family, words, result)
+                values = (words.astype(np.uint32) << 16).view(np.float32).reshape(-1, 32)
+                scale = np.max(np.abs(values), axis=1) / 127
+                values[scale.astype(np.float16) == 0] = 0
+                np.testing.assert_array_equal(result[:count], gguf.quants.Q8_0.quantize_blocks(values).reshape(-1))
+                print(f"{name}: verified {count} Q8_0 bytes")
+            drop_session(library.handle, "/loading/")
+
+
+def checkpoint_arrays(library, directory, geometry, verify=False):
     import numpy as np
     from tutorial.cuda import test
 
@@ -1038,6 +1085,7 @@ def checkpoint_arrays(library, directory, geometry):
                     raise ValueError(f"GGUF disagrees with model configuration at {key}")
         if set(members(library, "/loading/tensors/")) != {name + "/" for name in names}:
             raise ValueError(f"index differs from {path}")
+        reference = dict(reference_locations(path)) if verify else None
         file = np.memmap(path, mode="r", dtype=np.uint8)
         for name in names:
             record = Definition(library.handle, test.space, f"/loading/tensors/{name}/")
@@ -1047,6 +1095,8 @@ def checkpoint_arrays(library, directory, geometry):
                 raise ValueError(f"unexpected dtype or shape for {name}: {datatype} {shape}")
             offset = int.from_bytes(record.get("offset"), "little")
             size = int.from_bytes(record.get("length"), "little")
+            if verify and reference[name] != (datatype, shape, offset, size):
+                raise ValueError(f"{path}: incorrect tensor descriptor for {name}")
             arrays[name] = file[offset : offset + size].view({"BF16": "<u2", "Q8_0": "u1", "F32": "<f4"}[datatype])
     return arrays
 
@@ -5340,7 +5390,7 @@ def decoder_experiment(arguments, store, temporary):
                 result = client_request(library, arguments, send_line)
             print(json.dumps(result, ensure_ascii=False))
             return
-        place_model(library, temporary, arguments.layout_only)
+        place_model(library, temporary, arguments.layout_only or arguments.check_weights)
         if arguments.compile_cpu:
             subprocess.run(
                 [
@@ -5355,6 +5405,8 @@ def decoder_experiment(arguments, store, temporary):
             )
         if arguments.layout_only:
             return
+        if arguments.check_weights:
+            return verify_weights(library, arguments.model)
         if arguments.publish:
             import numpy as np
 
@@ -5801,6 +5853,7 @@ The host reads tokenizer and model configuration locally. The execution process 
     parser.add_argument("--deepx-infer", type=Path, metavar="REPOSITORY")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--layout-only", action="store_true")
+    mode.add_argument("--check-weights", action="store_true", help="verify the C readers and weight conversion on CPU")
     mode.add_argument(
         "--publish",
         type=Path,
@@ -5928,6 +5981,8 @@ The host reads tokenizer and model configuration locally. The execution process 
         parser.error("--chat requires text input")
     if arguments.verify_history and (arguments.no_reuse or not (prompting or serving)):
         parser.error("--verify-history requires a reusable session with --prompt, --prompts or --serve")
+    if arguments.check_weights and (not arguments.model or verifying):
+        parser.error("--check-weights requires a model and runs without decoding")
     if verifying and (arguments.store or not arguments.model or arguments.publish or arguments.layout_only):
         parser.error("self checks require model verification")
     if (arguments.check_context or arguments.check_lookup) and (arguments.lanes or 1) != 1:

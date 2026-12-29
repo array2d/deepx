@@ -17,6 +17,8 @@ make -C ../kvlang runtimec3 KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECT
 python3 -B rwkernel/tool/tilelang_forward.py --model qwen3 --layout-only
 ```
 
+用 `python3 -B rwkernel/tool/tilelang_forward.py --model "$weights" --check-weights` 在 CPU 核对本地模型。`$weights` 指向含配置和权重的目录。核对需要 NumPy、gguf 和 safetensors。
+
 在 CUDA 主机上构建时加 `KVLANG_CUDA=ON`。运行 `python3 -B rwkernel/tool/tilelang_forward.py --help` 查看权重发布、显存持有、会话和服务命令。
 
 [历史实现](oldhreo/README.md)
