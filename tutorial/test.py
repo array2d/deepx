@@ -343,6 +343,7 @@ def main():
                 raise RuntimeError(result.stderr)
             for name in ("_relu", "train/_half_squared_error", "train/_gradient_descent"):
                 assert f"/lib/deepx/{name}/cpu/" in result.stdout, result.stderr
+            assert f"/lib/{model}/update/.region/" in result.stdout, result.stderr
             assert check_lessons(store, options.pytorch) == expected
     if options.layouts:
         check_inference_layouts()

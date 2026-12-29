@@ -1,10 +1,11 @@
 lib deepx/model/mlp {
     def backward(
-        *deepx/model/mlp/Weights/ #weights, *[2]float64 #input, *[4]float64 #activation, *float64 #derivative
+        *deepx/model/mlp/Weights/ #weights, *[2]float64 #input, *[]float64 #activation, *float64 #derivative
     ) -> (*deepx/model/mlp/Weights/ #gradient) {
         *derivative -> (*gradient)/output_bias[0]
+        compactarray/_numel(*activation) -> width:int64
         row:int64 = 0
-        while (row < 4) {
+        while (row < width) {
             *derivative × (*activation)[row] -> (*gradient)/output_weight[0,row]
             slope:float64 = 0.0
             if ((*activation)[row] > 0.0) {
@@ -17,23 +18,28 @@ lib deepx/model/mlp {
         }
     }
 
+    def update(*deepx/model/mlp/Weights/ #gradient, *float64 #rate) -> (inplace *deepx/model/mlp/Weights/ #weights) {
+        compactarray/_numel((*weights)/hidden_bias) -> width:int64
+        row:int64 = 0
+        while (row < width) {
+            column:int64 = 0
+            while (column < 2) {
+                deepx/train/gradient_descent((*weights)/hidden_weight[row,column], (*gradient)/hidden_weight[row,column], *rate) -> (*weights)/hidden_weight[row,column]
+                column = column + 1
+            }
+            deepx/train/gradient_descent((*weights)/hidden_bias[row], (*gradient)/hidden_bias[row], *rate) -> (*weights)/hidden_bias[row]
+            deepx/train/gradient_descent((*weights)/output_weight[0,row], (*gradient)/output_weight[0,row], *rate) -> (*weights)/output_weight[0,row]
+            row = row + 1
+        }
+        deepx/train/gradient_descent((*weights)/output_bias[0], (*gradient)/output_bias[0], *rate) -> (*weights)/output_bias[0]
+    }
+
     def train(
         *[2]float64 #input, *float64 #target, *float64 #rate
     ) -> (inplace *deepx/model/mlp/Weights/ #weights, *float64 #loss) {
         deepx/model/mlp/forward_cpu(*weights/, *input) -> prediction:[1]float64, activation:[4]float64
         deepx/train/half_squared_error(prediction[0], *target) -> *loss, derivative:float64
         deepx/model/mlp/backward(*weights/, *input, activation, derivative) -> gradient/:deepx/model/mlp/Weights/
-        row:int64 = 0
-        while (row < 4) {
-            column:int64 = 0
-            while (column < 2) {
-                deepx/train/gradient_descent((*weights)/hidden_weight[row,column], gradient/hidden_weight[row,column], *rate) -> (*weights)/hidden_weight[row,column]
-                column = column + 1
-            }
-            deepx/train/gradient_descent((*weights)/hidden_bias[row], gradient/hidden_bias[row], *rate) -> (*weights)/hidden_bias[row]
-            deepx/train/gradient_descent((*weights)/output_weight[0,row], gradient/output_weight[0,row], *rate) -> (*weights)/output_weight[0,row]
-            row = row + 1
-        }
-        deepx/train/gradient_descent((*weights)/output_bias[0], gradient/output_bias[0], *rate) -> (*weights)/output_bias[0]
+        deepx/model/mlp/update(gradient/, *rate) -> *weights/
     }
 }
