@@ -1,4 +1,4 @@
-// def gguf/_tensor([]char/utf8|[]char/utf32 #path) -> (map #tensors, map #metadata) on cpu
+// def gguf/_tensor([]char/utf8|[]char/utf32 #path) -> (map #tensors, map #metadata)
 #include "kvlang_runtime.h"
 #include <sys/mman.h>
 

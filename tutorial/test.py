@@ -38,9 +38,9 @@ def prepare(store):
     tensor = project / "lib/safetensors/_tensor.c"
     with tempfile.TemporaryDirectory() as directory:
         invalid = Path(directory) / tensor.name
-        invalid.write_bytes(tensor.read_bytes().replace(b" on cpu\n", b"\n", 1))
+        invalid.write_bytes(tensor.read_bytes().replace(b"\n", b" on gpu/nvidia\n", 1))
         rejected = subprocess.run([command, "rwkernel", store, "clang", invalid], capture_output=True)
-        assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"on cpu" in rejected.stderr, rejected
+        assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"unsupported c" in rejected.stderr, rejected
     kernels = ("_copy", "_println", "compactarray/_at", "compactarray/_set", "compactarray/_fill",
                "compactarray/_copy", "compactarray/_numel", "compactarray/_shape", "compactarray/_reinterpret", "compactarray/_reshape",
                "networld/fs/_read", "string/_encode", "string/_cmp")

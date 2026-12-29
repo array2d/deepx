@@ -1,4 +1,4 @@
-// def safetensors/_tensor([]char/utf8|[]char/utf32 #path) -> (map #tensors) on cpu
+// def safetensors/_tensor([]char/utf8|[]char/utf32 #path) -> (map #tensors)
 #include "kvlang_runtime.h"
 #include <json-c/json.h>
 
