@@ -3288,7 +3288,7 @@ def verify_transfers(library, name, trace, reads, identifier):
         verification = activities.get("_verify_greedy", 0) + verified_samples
         assert greedy + verification > 0
         if lanes == 1:
-            frame = f"/vthread/@uint64:{identifier}/@uint32:1/"
+            frame = stack_path(identifier)
             prompt_size = 8 * read_key(library.handle, frame + "end", "int64").item()
             assert activities.get("_verify_scores", 0) == verification + activities.get("_choose", 0)
             assert activities.get("_accept", 0) == verification
@@ -3407,7 +3407,7 @@ def bound_thread(library, entry, reads, writes):
 
     engine = runtime_engine()
     runtime = Runtime(library.handle)
-    identifier = test.length()
+    identifier = ctypes.c_uint64()
 
     def bind(keys):
         paths = (test.ByteSlice * len(keys))()
@@ -3535,10 +3535,8 @@ def write_input(handle, key, values):
     array[:] = values
 
 
-def scalar_input(handle, key, value):
-    import numpy as np
-
-    allocate(handle, key, "int64", np.int64, 1)[0] = value
+def scalar_input(handle, key, value, datatype="int64"):
+    allocate(handle, key, datatype, datatype, 1)[0] = value
 
 
 def session_allocations(library, prefix):
@@ -3629,7 +3627,7 @@ def batch_tokens(library, prefix):
 
 
 def batch_timing(library, identifier):
-    frame = f"/vthread/@uint64:{identifier}/@uint32:1/"
+    frame = stack_path(identifier)
     started, first, finished = (
         read_key(library.handle, frame + key, "int64").item() for key in ("started", "first", "finished")
     )
@@ -3828,7 +3826,7 @@ def request_keys(
 
 
 def decoding_statistics(library, identifier):
-    frame = f"/vthread/@uint64:{identifier}/@uint32:1/"
+    frame = stack_path(identifier)
     keys = ["iterations", "proposed", "accepted", "repeated"]
     if library.geometry.draft:
         keys.extend(["model_proposed", "model_accepted"])
@@ -3873,10 +3871,9 @@ def generate(
     )
     identifier, elapsed = start(library, "generate", reads, writes, steps=steps, profiler=profiler)
     if steps:
-        path = f"/vthread/@uint64:{identifier}/"
-        frame = path + "@uint32:4/"
+        frame = stack_path(identifier, 4)
         while thread_state(library, identifier) == "paused":
-            stack, row = read_key(library.handle, path + "‥pc", "int32")
+            stack, row = thread_position(library, identifier)
             if stack >= 4 and (stack > 4 or row > 2):
                 layer = read_key(library.handle, frame + "layer", "int64").item()
                 if 0 < layer < library.geometry.layers:
@@ -3891,7 +3888,7 @@ def generate(
             raise AssertionError("prefill did not pause inside a transformer layer")
         temporary = test.device_resource(
             library.handle,
-            (path + "@uint32:1/state/hidden").encode(),
+            (stack_path(identifier) + "state/hidden").encode(),
             None,
             library.geometry.activations["hidden"].encode(),
         )[0]
@@ -3915,7 +3912,7 @@ def generate(
     assert length == len(prompt) + produced - 1, (length, len(prompt), produced)
     np.testing.assert_array_equal(history[:length], np.concatenate((prompt, tokens[:-1])))
     if not steps and not profiler:
-        frame = f"/vthread/@uint64:{identifier}/@uint32:1/"
+        frame = stack_path(identifier)
         started, first, finished = [
             read_key(library.handle, frame + name, "int64").item() for name in ("started", "first", "finished")
         ]
@@ -4076,11 +4073,10 @@ def verify_history(library, references, profiler):
     def replay(prompt, limit, expected, penalty=1.0, trace=None, steps=0):
         reads, writes = request_keys(library, prefix, prompt, limit, None, penalty, True, True, verify_history=True)
         identifier, _ = start(library, "generate", reads, writes, steps=steps, profiler=trace)
-        path = f"/vthread/@uint64:{identifier}/"
-        frame = path + "@uint32:1/"
+        frame = stack_path(identifier)
         if steps:
             while thread_state(library, identifier) == "paused":
-                stack, row = read_key(library.handle, path + "‥pc", "int32")
+                stack, row = thread_position(library, identifier)
                 if stack == 1 and row > 10:
                     try:
                         if read_key(library.handle, frame + "iterations", "int64").item() >= 1:
@@ -4193,7 +4189,7 @@ def verify_client(library, arguments, examples, references):
     def run(**updates):
         result = client_request(library, SimpleNamespace(**(vars(arguments) | updates)), records.append)
         if result.get("status") == "done":
-            assert not members(library, f"/vthread/@uint64:{result['vid']}/")
+            assert not members(library, thread_path(result["vid"]))
         return result
 
     prompt = examples["long"]
@@ -4423,15 +4419,15 @@ def check_batch(arguments, library):
             reads, writes = batch_bindings(library, prefix, inputs, limits, penalty)
             identifier, _ = start(library, "generate", reads, writes, steps=steps, profiler=profiler)
             if steps:
-                path = f"/vthread/@uint64:{identifier}/"
+                frame = stack_path(identifier)
                 while thread_state(library, identifier) == "paused":
-                    stack, row = read_key(library.handle, path + "‥pc", "int32")
+                    stack, row = thread_position(library, identifier)
                     if (
                         stack >= 4
                         and (stack > 4 or row > 2)
                         and (
                             len(names) <= lanes
-                            or read_key(library.handle, path + "@uint32:1/schedule/admissions", "int64").item() >= 2
+                            or read_key(library.handle, frame + "schedule/admissions", "int64").item() >= 2
                         )
                     ):
                         break
@@ -4443,7 +4439,7 @@ def check_batch(arguments, library):
                     )
                 else:
                     raise AssertionError("forward did not pause with a live activation")
-                local = (path + "@uint32:1/schedule/activations/hidden").encode()
+                local = (frame + "schedule/activations/hidden").encode()
                 hidden = test.device_resource(library.handle, local, None, geometry.activations["hidden"].encode())[0]
                 print("paused", identifier, "stack", stack, "row", row, flush=True)
                 subprocess.run([test.runner, "resume", library.connection, identifier], check=True)
@@ -4480,7 +4476,7 @@ def check_batch(arguments, library):
                     if remaining[lane] and not work[lane]:
                         remaining[lane] -= 1
                 rounds += 1
-            frame = f"/vthread/@uint64:{identifier}/@uint32:1/"
+            frame = stack_path(identifier)
             for field, expected in (("rounds", rounds), ("admissions", admissions), ("mixed", mixed)):
                 observed = read_key(library.handle, frame + field, "int64").item()
                 assert observed == expected, (field, observed, expected)
@@ -4624,7 +4620,7 @@ def check_lookup(arguments, library):
             )
             trace = arguments.nvprof if name in ("recent", "reject", "sample") else None
             identifier, _ = start(library, "generate", reads, writes, profiler=trace)
-            frame = f"/vthread/@uint64:{identifier}/@uint32:1/"
+            frame = stack_path(identifier)
             actual = read_key(library.handle, prefix + "output", "int64")[
                 : read_key(library.handle, prefix + "count", "int64").item()
             ]
@@ -5722,7 +5718,7 @@ def session_prefix(name):
 def session_of_thread(library, identifier):
     from tutorial.cuda import test
 
-    argument = f"/vthread/@uint64:{identifier}/@uint32:1/@[2]int32:0,1"
+    argument = stack_path(identifier) + "@[2]int32:0,1"
     try:
         path = read_key(library.handle, argument, "uint8").tobytes()
     except FileNotFoundError as error:
@@ -5869,14 +5865,25 @@ def weight_action(library, load):
         return dict(weights=len(library.geometry.uploads) if load else 0)
 
 
+def thread_path(identifier):
+    return f"/vthread/@uint64:{identifier}/"
+
+
+def stack_path(identifier, stack=1):
+    return f"{thread_path(identifier)}@uint32:{stack}/"
+
+
+def thread_position(library, identifier):
+    return read_key(library.handle, thread_path(identifier) + "‥pc", "uint32")
+
+
 def thread_state(library, identifier):
-    key = f"/vthread/@uint64:{identifier}/‥status"
-    return read_key(library.handle, key, "uint8").tobytes().decode()
+    return read_key(library.handle, thread_path(identifier) + "‥status", "uint8").tobytes().decode()
 
 
 def paused_thread(library, prefix):
     try:
-        identifier = read_key(library.handle, prefix + "paused", "int64").item()
+        identifier = read_key(library.handle, prefix + "paused", "uint64").item()
     except FileNotFoundError:
         return None
     if thread_state(library, identifier) == "done":
@@ -6037,10 +6044,8 @@ def client_request(library, arguments, send, tokenizer=None, formatter=None, enc
         state = thread_state(library, identifier)
         record = dict(session=session, vid=identifier, status=state)
         if state == "paused":
-            scalar_input(library.handle, prefix + "paused", identifier)
-            record["stack"], record["row"] = read_key(
-                library.handle, f"/vthread/@uint64:{identifier}/‥pc", "int32"
-            ).tolist()
+            scalar_input(library.handle, prefix + "paused", identifier, "uint64")
+            record["stack"], record["row"] = thread_position(library, identifier).tolist()
             return record
         if paused is not None:
             free_key(library.handle, prefix + "paused")

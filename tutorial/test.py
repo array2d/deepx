@@ -394,6 +394,24 @@ def check_resume(store, data, expected):
     print("PASS interrupted after a partial parameter update, eight identical losses and weight snapshots", flush=True)
 
 
+def check_thread_numbers(store):
+    with connection(store) as handle:
+        library = inference.DecoderLibrary(store, handle, None)
+        identifier = (1 << 64) - 1
+        inference.scalar_input(handle, "/vthread/‥nextvid", identifier, "uint64")
+        assert test.execute(store, "/lib/tutorial/forward", steps=0) == str(identifier)
+        inference.scalar_input(handle, "/test/paused", identifier, "uint64")
+        assert inference.paused_thread(library, "/test/") == identifier
+        position = inference.thread_position(library, identifier)
+        assert position.dtype.name == "uint32" and position.tolist() == [1, 1]
+        frame = inference.stack_path(identifier)
+        assert "‥lib" in inference.members(library, frame)
+        assert test.execute(store, str(identifier)) == ["10.5"]
+        assert inference.paused_thread(library, "/test/") is None
+        inference.release_thread(library, identifier)
+    print("PASS uint64 thread and uint32 frame across inference resume", flush=True)
+
+
 def check_plan(store):
     interface = ctypes.CDLL(str(kvlang / f"lib/libkvlanglayout.{test.extension}"))
     rows, dependencies = inference.forward_table(store.encode(), interface)
@@ -792,6 +810,7 @@ def main():
             for name in ("_polynomial", "_overwrite", "_ratio"):
                 assert f"/lib/derivative/{name}/cpu/" in result.stdout, result.stderr
             assert check_lessons(store, options.pytorch) == expected
+        check_thread_numbers(store)
     if options.layouts:
         check_inference_layouts()
 
