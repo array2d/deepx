@@ -1,7 +1,6 @@
 lib deepx/train {
-    def half_squared_error(*float64 #prediction, *float64 #target) -> (*float64 #loss, *float64 #derivative) {
+    def half_squared_error(*float64 #prediction, *float64 #target) -> (*float64 #loss) {
         difference:float64 = *prediction - *target
         0.5 × difference × difference -> *loss
-        difference -> *derivative
     }
 }

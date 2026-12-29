@@ -42,8 +42,8 @@ KVLang 保存虚拟线程的栈与指令位置。DeepX 保存会话历史、注�
 [从 CPU 前向到语言模型推理](tutorial/README.md)依次介绍以下五课。在相邻目录检出 KVLang 的 `feat/676` 分支和 KVSpace `v0.3.47`，按[准备说明](tutorial/README.md#准备)构建。前三课可以直接用 `kvlang run` 执行。
 
 1. [前向](tutorial/01-forward.kv)对[公共样本](tutorial/mlp.kv)预测，结果为 `10.5`。
-2. [反向传播](tutorial/02-backward.kv)展示[手写反向函数](lib/model/mlp/backward.kv)如何使用激活值计算 17 个梯度。
-3. [训练](tutorial/03-train.kv)使用[平方误差的一半](lib/train/loss.kv)和[梯度下降](lib/train/optimizer.kv)，8 次原地更新后损失从 `40.5` 降至约 `0.22267`。
+2. [反向传播](tutorial/02-backward.kv)用 [KVLang 写的求导函数](lib/train/differentiate.kv)分别为前向和损失生成反向函数。[手写反向](lib/model/mlp/backward.kv)用来独立核对 17 个参数梯度。
+3. [训练](tutorial/03-train.kv)调用生成的两个反向函数，再执行[梯度下降](lib/train/optimizer.kv)。8 次原地更新后损失从 `40.5` 降至约 `0.22267`。
 4. [CUDA 前向](tutorial/04-cuda.kv)使用同一组初始权重。TileLang 生成 CUDA 源码，KVLang 发布读写码，执行器在显存上完成三层计算。
 5. [语言模型推理](tutorial/05-inference.md)用 Qwen3-0.6B 演示权重装载、生成、历史复用和释放。
 
@@ -56,6 +56,6 @@ python3 -B tutorial/test.py
 
 ## 实现进度
 
-感知机已支持手写反向传播。语言模型目前覆盖前向和推理。自动微分和一致性检查点仍是后续目标。Python 用于测试、数值对照和 TileLang。现有实验工具还承担部分模型特化、CUDA 代码生成、权重组织与服务调度，仍依赖 KVLang 的教程工具。这些职责正逐步迁回对应的库和宿主。
+感知机已用静态反向自动微分完成 CPU 训练。求导时只读已登记的函数定义，无需样本或前向执行记录。支持范围见[第二课](tutorial/README.md#02-从前向函数生成反向函数)。CUDA 感知机和语言模型目前验证到前向与推理，训练的一致性检查点仍待实现。Python 用于测试、数值对照和 TileLang。现有实验工具还承担部分模型特化、CUDA 代码生成、权重组织与服务调度，仍依赖 KVLang 的教程工具。这些职责正逐步迁回对应的库和宿主。
 
 [历史实现](oldhreo/README.md)

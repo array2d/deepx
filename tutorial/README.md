@@ -5,7 +5,7 @@
 | 课次 | 源码 | 核对结果 |
 | --- | --- | --- |
 | 01 | [CPU 前向](01-forward.kv) | 预测值 `10.5` |
-| 02 | [手写反向传播](02-backward.kv) | 损失 `40.5`，对预测值的导数为 `9`，共 17 个参数梯度 |
+| 02 | [生成反向函数](02-backward.kv) | 损失 `40.5`，对预测值的导数为 `9`，共 17 个参数梯度 |
 | 03 | [训练](03-train.kv) | 8 步后预测约为 `2.16733` |
 | 04 | [CUDA 前向](04-cuda.kv) | 初始预测仍为 `10.5` |
 | 05 | [语言模型推理](05-inference.md) | 比较首次生成与复用历史后的词元 |
@@ -18,7 +18,7 @@
 make -C ../kvlang runtimec3 KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECTORIES="$PWD/lib"
 ```
 
-前三课只用 CPU，直接运行 KVLang 即可。先登记读写码和普通函数，再按顺序调用三个入口。输出保存在终端，每个入口都从新的样本开始。
+前三课只用 CPU。先登记读写码和普通函数，再运行 `tutorial/differentiate` 生成反向函数。layout 会检查调用目标，所以第三课要在生成成功后登记。三个数值示例各自从初始样本开始。
 
 ```bash
 directory=$(mktemp -d)
@@ -26,12 +26,15 @@ space="shm://$directory/library"
 tools=../kvlang/bin
 kernels=../kvlang/rwkernel
 "$tools/kvlanglayout" rwkernel "$space" clang \
-  "$kernels"/{_copy,_println,compactarray/{_at,_set,_fill,_copy,_numel,_shape,_reinterpret,_reshape},networld/fs/_read,string/{_encode,_cmp}}.c \
+  "$kernels"/{_copy,_println,compactarray/{_at,_set,_fill,_copy,_numel,_shape,_reinterpret,_reshape},networld/fs/_read}.c \
+  "$kernels"/{string/{_encode,_cmp,_len,_formatint,_find,_concat,_slice},struct/_new,map/_new,kvspace/{_listlen,_listat},kvlang/{_resolvekey,_function,_layout}}.c \
   lib/safetensors/_tensor.c
-for source in lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward,03-train}.kv
+for source in lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer,differentiate}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward}.kv
 do
   "$tools/kvlanglayout" "$source" "$space" >/dev/null
 done
+"$tools/kvlang" run "$space" /lib/tutorial/differentiate
+"$tools/kvlanglayout" tutorial/03-train.kv "$space" >/dev/null
 "$tools/kvlang" run "$space" /lib/tutorial/forward
 "$tools/kvlang" run "$space" /lib/tutorial/backward
 "$tools/kvlang" run "$space" /lib/tutorial/train
@@ -49,9 +52,29 @@ deepx/model/mlp/forward(sample/weights/, sample/input) -> prediction:[1]float64,
 
 `sample/weights/` 是一组权重键。最后一个写参用 `_` 占位，表示这次没有绑定可选的激活值输出。
 
-## 02 手写反向传播
+## 02 从前向函数生成反向函数
 
-[第二课](02-backward.kv)把同一个写参绑定到 `activation:[]float64`，供[反向函数](../lib/model/mlp/backward.kv)使用。这里的导数由模型作者写出。当前 DeepX 还没有自动求导。
+[第二课](02-backward.kv)把函数名传给[求导函数](../lib/train/differentiate.kv)。名字使用完整调用路径，省去 `/lib/`。
+
+```kv
+deepx/train/differentiate("deepx/model/mlp/forward") -> model:[]char/utf32
+deepx/train/differentiate("deepx/train/half_squared_error") -> objective:[]char/utf32
+```
+
+`kvlang/_function` 读取参数、带类型的指令和源码位置。DeepX 按写入顺序区分同名值，逆序累加每次使用产生的梯度，再用 `kvlang/_layout` 登记两个普通函数。此时还没有输入样本。成功时返回下列调用名，修改前向或损失定义后需要重新求导。
+
+```text
+derivative/deepx/model/mlp/forward
+derivative/deepx/train/half_squared_error
+```
+
+反向函数沿用原读参，在末尾增加与主输出同类型的上游梯度。它按读参顺序写出各自的梯度，跳过整数索引。对感知机，写参分别是权重梯度组和两个输入的梯度。反向计算会重算需要的隐藏层激活值，求导过程无需运行前向。
+
+当前支持 `float64` 标量四则运算、取负、赋值、定长数组取元素、线性层和 ReLU。可选的第二个输出按未绑定处理。依赖样本的分支、循环和缺少求导规则的调用会返回诊断，包含函数名和相关指令位置。
+
+### 手算核对
+
+`tutorial/backward` 将可选输出绑定到 `activation:[]float64`，供[手写反向函数](../lib/model/mlp/backward.kv)使用。训练只调用自动生成的反向函数。
 
 令输入为 `x`，激活值为 `h`，输出层权重为 `v`，预测为 `ŷ`，目标为 `y`。[损失函数](../lib/train/loss.kv)计算 `L = (ŷ − y)² / 2`。本例 `δ = ŷ − y = 9`。
 
@@ -75,7 +98,7 @@ deepx/model/mlp/forward(sample/weights/, sample/input) -> prediction:[1]float64,
 [第三课](03-train.kv)连续使用同一个样本。每步先用同一份权重完成前向和反向，再执行[梯度下降](../lib/train/optimizer.kv)。定义中的 `inplace` 允许读写原键，调用时 `sample/weights/` 只出现一次。
 
 ```kv
-deepx/model/mlp/train(sample/input, sample/target, 0.005) -> sample/weights/, loss:float64
+tutorial/step(sample/input, sample/target, 0.005) -> sample/weights/, loss:float64
 ```
 
 步号从 0 开始。每行损失属于本次更新前的权重。步号 7 对应的损失约为 `0.400221`，第 8 次更新后的预测为 `2.1673321936169243`，据此算得损失约为 `0.222666`。这组数值用来核对梯度和更新顺序。
@@ -108,7 +131,7 @@ python3 -B rwkernel/tool/tilelang_forward.py --publish "$directory/mlp"
 - `--cuda` 需要第四课的环境、NumPy 和 PyTorch。对同一批 260 组输入，检验逐层、局部融合和整段融合的结果，另检查跨进程恢复和更改实现后的失效行为。整段融合根据可选写参的绑定，选择只返回预测值或同时返回激活值的读写码。
 - `--layouts` 需要构建 `rwkernelcuda`，检查[语言模型布局](05-inference.md#先检查布局)，无需显卡和权重。
 - `--nvprof /usr/local/cuda-12.6/bin/nvprof` 用同一份权重核对四种执行计划。每次上传 5 个数组共 152 字节。设备时间仅统计读写码的运行，不含传输和宿主调度。`kvlang holder --statistics` 单独报告实际分配容量峰值。
-- `--pytorch` 用 PyTorch 的 CPU 自动求导独立计算 65 组参考结果，逐项核对预测、损失、1,105 个参数梯度及更新。参考梯度只用于比较。
+- `--pytorch` 用 PyTorch 的 CPU 自动求导独立计算 65 组参考结果，逐项核对预测、损失、130 个输入梯度、1,105 个参数梯度及更新。参考梯度只用于比较。
 - `--v9` 需要另行构建 `v9`，检查编译产物、复跑前三课并对比整条损失曲线。
 
 按启动次数、有效张量峰值升序排列。仅在验证激活值时额外下载 32 字节。

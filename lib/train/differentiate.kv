@@ -1,0 +1,394 @@
+lib deepx/train/differentiation {
+    def Program/ {
+        versions/:'[]char/utf32'int64 = {}
+        required/:'[]char/utf32'int64 = {}
+        derivatives/:'[]char/utf8'[]char/utf32 = {}
+        destinations/:'[]char/utf8'[]char/utf32 = {}
+        types/:'[]char/utf8'[]char/utf32 = {}
+        declarations:[]char/utf32 = ""
+        reverse:[]char/utf32 = ""
+        result:[]char/utf32 = ""
+        sums:int64 = 0
+    }
+
+    def parameter(*map #function, *int64 #column) -> (*[]char/utf32 #kind, *int64 #flags) {
+        compactarray/_fill(0,*column) -> position:[2]int64
+        (*function)/types/{position} -> type:[]char/utf32
+        (*function)/flags/{position} -> *flags
+        if (string/_find(type,"/lib/") == 0) {
+            string/_slice(type,5,string/_len(type)) -> *kind
+        } else { type -> *kind }
+    }
+
+    def operand(*map #function, *int64 #row, *int64 #column) -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #value, *[]char/utf32 #symbol) {
+        compactarray/_fill(*row,*column) -> position:[2]int64
+        (*function)/names/{position} -> slot:[]char/utf32
+        (*function)/types/{position} -> kind:[]char/utf32
+        if (string/_len(slot) == 0) {
+            (*function)/literals/{position} -> *value
+            "" -> *symbol
+            return
+        }
+        if (string/_find(slot,"*[0,-") == 0) {
+            close:int64 = string/_find(slot,"]")
+            index:[]char/utf32 = string/_slice(slot,5,close)
+            argument:[]char/utf32 = "*input" + index
+            destination:[]char/utf32 = "*gradient" + index
+            identity:[]char/utf32 = "input" + index
+            if (string/_find(slot,"]/") == close) {
+                member:[]char/utf32 = string/_slice(slot,close + 2,string/_len(slot))
+                argument = "(" + argument + ")/" + member
+                destination = "(" + destination + ")/" + member
+                identity = identity + "." + member
+            }
+            string/_encode(identity) -> key:[]char/utf8
+            kind -> (*program)/types/{key}
+            destination -> (*program)/destinations/{key}
+            "" -> (*program)/derivatives/{key}
+            argument -> *value
+            identity -> *symbol
+            return
+        }
+        version:int64 = (*program)/versions/{slot}
+        local:[]char/utf32 = "value" + string/_formatint(version,10)
+        local -> *value
+        local -> *symbol
+    }
+
+    def require(*[]char/utf32 #symbol) -> (inplace *deepx/train/differentiation/Program/ #program) {
+        if (string/_find(*symbol,"value") == 0) { 1 -> (*program)/required/{*symbol} }
+    }
+
+    def contribute(*[]char/utf32 #symbol, *[]char/utf32 #expression, *bool #array) -> (inplace *deepx/train/differentiation/Program/ #program) {
+        if (string/_len(*symbol) == 0) { return }
+        string/_encode(*symbol) -> key:[]char/utf8
+        previous:[]char/utf32 = (*program)/derivatives/{key}
+        if (string/_len(previous) == 0) {
+            *expression -> (*program)/derivatives/{key}
+            return
+        }
+        if (!*array) {
+            previous + " + " + *expression -> (*program)/derivatives/{key}
+            return
+        }
+        (*program)/sums = (*program)/sums + 1
+        total:[]char/utf32 = "total" + string/_formatint((*program)/sums,10)
+        (*program)/reverse = (*program)/reverse + "    deepx/accumulate(" + previous + ", " + *expression + ") -> " + total + ":[+]float64\n"
+        total -> (*program)/derivatives/{key}
+    }
+
+    def next(*map #function, *int64 #row) -> (*int64 #target) {
+        compactarray/_fill(*row,0) -> address:[2]int64
+        (*function)/names/{address} -> operation:[]char/utf32
+        if (string/_cmp(operation,"_goto") == 0) {
+            compactarray/_fill(*row,-1) -> jump:[2]int64
+            (*function)/integers/{jump} -> *target
+            return
+        }
+        if (string/_cmp(operation,"_isnullptr") != 0) {
+            *row -> *target
+            return
+        }
+        compactarray/_fill(*row,-1) -> parameter:[2]int64
+        compactarray/_fill(*row,1) -> test:[2]int64
+        (*function)/names/{parameter} -> argument:[]char/utf32
+        (*function)/names/{test} -> expected:[]char/utf32
+        if (string/_cmp(argument,"[0,2]") != 0) {
+            *row -> *target
+            return
+        }
+        branch:int64 = *row + 1
+        column:int64 = -2
+        compactarray/_fill(branch,0) -> address
+        compactarray/_fill(branch,-1) -> condition:[2]int64
+        (*function)/names/{address} -> instruction:[]char/utf32
+        (*function)/names/{condition} -> actual:[]char/utf32
+        if (string/_cmp(instruction,"_not") == 0 && string/_cmp(expected,actual) == 0) {
+            compactarray/_fill(branch,1) -> test
+            (*function)/names/{test} -> expected
+            branch = branch + 1
+            column = -3
+            compactarray/_fill(branch,0) -> address
+            compactarray/_fill(branch,-1) -> condition
+            (*function)/names/{address} -> instruction
+            (*function)/names/{condition} -> actual
+        }
+        if (string/_cmp(instruction,"_branch") == 0 && string/_cmp(expected,actual) == 0) {
+            compactarray/_fill(branch,column) -> selected:[2]int64
+            (*function)/integers/{selected} -> *target
+        } else { *row -> *target }
+    }
+
+    def finish() -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #failure) {
+        if (string/_len((*program)/result) == 0) {
+            "missing primary result" -> *failure
+            return
+        }
+        string/_encode((*program)/result) -> result:[]char/utf8
+        "*upstream" -> (*program)/derivatives/{result}
+        "" -> *failure
+    }
+
+
+    def indices(*map #function, *int64 #row) -> (*[]char/utf32 #indices) {
+        (*function)/reads/{*row} -> count:int64
+        column:int64 = 2
+        positions:[]char/utf32 = ""
+        while (column <= count) {
+            compactarray/_fill(*row,-column) -> position:[2]int64
+            (*function)/names/{position} -> index:[]char/utf32
+            if (column > 2) { positions = positions + ", " }
+            if (string/_len(index) == 0) {
+                (*function)/integers/{position} -> literal:int64
+                positions = positions + string/_formatint(literal,10)
+            } else if (string/_find(index,"*[0,-") == 0) {
+                positions = positions + "*input" + string/_slice(index,5,string/_find(index,"]"))
+            } else {
+                "" -> *indices
+                return
+            }
+            column = column + 1
+        }
+        positions -> *indices
+    }
+
+    def scatter(*[]char/utf32 #symbol, *[]char/utf32 #indices, *[]char/utf32 #upstream, *[]char/utf32 #number) -> (inplace *deepx/train/differentiation/Program/ #program) {
+        string/_encode(*symbol) -> key:[]char/utf8
+        previous:[]char/utf32 = (*program)/derivatives/{key}
+        result:[]char/utf32 = previous
+        if (string/_find(previous,"scatter") != 0) {
+            result = "scatter" + *number
+            source:[]char/utf32 = "compactarray/_fill(0.0)"
+            if (string/_len(previous) > 0) { source = "compactarray/_copy(" + previous + ")" }
+            (*program)/types/{key} -> kind:[]char/utf32
+            (*program)/reverse = (*program)/reverse + "    " + source + " -> " + result + ":" + kind + "\n"
+            result -> (*program)/derivatives/{key}
+        }
+        element:[]char/utf32 = result + "[" + *indices + "]"
+        (*program)/reverse = (*program)/reverse + "    " + element + " + (" + *upstream + ") -> " + element + "\n"
+    }
+
+    def transform(*map #function, *int64 #row) -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #failure) {
+        compactarray/_fill(*row,0) -> address:[2]int64
+        (*function)/names/{address} -> instruction:[]char/utf32
+        if (string/_cmp(instruction,"_return") == 0) {
+            deepx/train/differentiation/finish() -> *program/, *failure
+            return
+        }
+        number:[]char/utf32 = string/_formatint(*row,10)
+        if (string/_cmp(instruction,"_goto") == 0 || string/_cmp(instruction,"_isnullptr") == 0) {
+            deepx/train/differentiation/next(*function/,*row) -> successor:int64
+            if (successor > *row) {
+                deepx/train/differentiation/transform(*function/,successor) -> *program/, *failure
+                return
+            }
+        }
+        destination:[]char/utf32 = "value" + number
+        symbol:[]char/utf32 = ""
+        if (string/_cmp(instruction,"_add") == 0) { symbol = "+" }
+        if (string/_cmp(instruction,"_sub") == 0) { symbol = "-" }
+        if (string/_cmp(instruction,"_mul") == 0) { symbol = "×" }
+        if (string/_cmp(instruction,"_div") == 0) { symbol = "÷" }
+        linear:bool = string/_cmp(instruction,"deepx/linear") == 0
+        rectify:bool = string/_cmp(instruction,"deepx/relu") == 0
+        negative:bool = string/_cmp(instruction,"_neg") == 0
+        copy:bool = string/_cmp(instruction,"_copy") == 0
+        pair:bool = string/_len(symbol) > 0
+        element:bool = string/_cmp(instruction,"compactarray/_at") == 0
+        if (!(pair || linear || rectify || negative || copy || element)) {
+            (*function)/lines/{*row} -> line:int64
+            (*function)/columns/{*row} -> column:int64
+            string/_formatint(line,10) + ":" + string/_formatint(column,10) + " .text/[" + number + ",0] no derivative for " + instruction -> *failure
+            return
+        }
+
+        compactarray/_fill(*row,1) -> written:[2]int64
+        (*function)/names/{written} -> output:[]char/utf32
+        (*function)/types/{written} -> kind:[]char/utf32
+        if (!(linear || rectify) && string/_cmp(kind,"float64") != 0) {
+            ".text/[" + number + ",1] expected float64, got " + kind -> *failure
+            return
+        }
+        indices:[]char/utf32 = ""
+        if (element) {
+            compactarray/_fill(*row,-1) -> source:[2]int64
+            (*function)/types/{source} -> array_type:[]char/utf32
+            (*function)/names/{source} -> array_name:[]char/utf32
+            deepx/train/differentiation/indices(*function/,*row) -> indices
+            if (string/_find(array_name,"*[0,-") != 0 || string/_find(array_type,"]float64") < 2 || string/_find(array_type,"[+]") == 0 || string/_len(indices) == 0) {
+                ".text/[" + number + ",0] expected a fixed float64 array and constant or parameter indices" -> *failure
+                return
+            }
+        }
+        column_number:int64 = -1
+        if (rectify) { column_number = 1 }
+        deepx/train/differentiation/operand(*function/,*row,column_number) -> *program/, left:[]char/utf32, left_symbol:[]char/utf32
+        right:[]char/utf32 = ""
+        right_symbol:[]char/utf32 = ""
+        bias:[]char/utf32 = ""
+        bias_symbol:[]char/utf32 = ""
+        if (pair || linear) {
+            deepx/train/differentiation/operand(*function/,*row,-2) -> *program/, right, right_symbol
+        }
+        if (linear) {
+            deepx/train/differentiation/operand(*function/,*row,-3) -> *program/, bias, bias_symbol
+        }
+        0 -> (*program)/required/{destination}
+        *row -> (*program)/versions/{output}
+        string/_encode(destination) -> key:[]char/utf8
+        "" -> (*program)/derivatives/{key}
+        if (string/_cmp(output,"*[0,1]") == 0) { destination -> (*program)/result }
+
+        deepx/train/differentiation/transform(*function/,*row + 1) -> *program/, problem:[]char/utf32
+        problem -> *failure
+        if (string/_len(problem) > 0) { return }
+        upstream:[]char/utf32 = (*program)/derivatives/{key}
+        if (string/_len(upstream) == 0) { return }
+        if (element) {
+            deepx/train/differentiation/scatter(left_symbol,indices,upstream,number) -> *program/
+        } else if (linear) {
+            deepx/train/differentiation/require(left_symbol) -> *program/
+            input_gradient:[]char/utf32 = "feature" + number
+            weight_gradient:[]char/utf32 = "matrix" + number
+            bias_gradient:[]char/utf32 = "offset" + number
+            (*program)/reverse = (*program)/reverse + "    deepx/linear_backward(" + left + ", " + right + ", " + upstream + ") -> " + input_gradient + ":[]float64, " + weight_gradient + ":[+]float64, " + bias_gradient + ":[]float64\n"
+            deepx/train/differentiation/contribute(left_symbol,input_gradient,true) -> *program/
+            deepx/train/differentiation/contribute(right_symbol,weight_gradient,true) -> *program/
+            deepx/train/differentiation/contribute(bias_symbol,bias_gradient,true) -> *program/
+        } else if (rectify) {
+            1 -> (*program)/required/{destination}
+            (*program)/reverse = (*program)/reverse + "    deepx/relu_backward(" + destination + ", " + upstream + ") -> slope" + number + ":[]float64\n"
+            deepx/train/differentiation/contribute(left_symbol,"slope" + number,true) -> *program/
+        } else {
+            slope:[]char/utf32 = "slope" + number
+            (*program)/reverse = (*program)/reverse + "    " + slope + ":float64 = " + upstream + "\n"
+            first_term:[]char/utf32 = slope
+            second_term:[]char/utf32 = slope
+            if (negative) { first_term = "-" + slope }
+            if (string/_cmp(symbol,"-") == 0) { second_term = "-" + slope }
+            if (string/_cmp(symbol,"×") == 0) {
+                deepx/train/differentiation/require(left_symbol) -> *program/
+                deepx/train/differentiation/require(right_symbol) -> *program/
+                first_term = slope + " × " + right
+                second_term = slope + " × " + left
+            }
+            if (string/_cmp(symbol,"÷") == 0) {
+                if (string/_len(right_symbol) != 0) { 1 -> (*program)/required/{destination} }
+                deepx/train/differentiation/require(right_symbol) -> *program/
+                first_term = slope + " ÷ " + right
+                second_term = "-" + slope + " × " + destination + " ÷ " + right
+            }
+            deepx/train/differentiation/contribute(left_symbol,first_term,false) -> *program/
+            if (pair) { deepx/train/differentiation/contribute(right_symbol,second_term,false) -> *program/ }
+        }
+        if ((*program)/required/{destination} == 0) { return }
+        deepx/train/differentiation/require(left_symbol) -> *program/
+        if (pair) { deepx/train/differentiation/require(right_symbol) -> *program/ }
+        declaration:[]char/utf32 = "    " + destination + ":float64 = "
+        if (pair) { declaration = declaration + left + " " + symbol + " " + right }
+        if (negative) { declaration = declaration + "-" + left }
+        if (copy) { declaration = declaration + left }
+        if (element) { declaration = declaration + "compactarray/_at(" + left + ", " + indices + ")" }
+        if (linear) { declaration = "    deepx/linear(" + left + ", " + right + ", " + bias + ") -> " + destination + ":[]float64" }
+        if (rectify) {
+            declaration = "    compactarray/_copy(" + left + ") -> " + destination + ":[]float64\n    deepx/relu() -> " + destination
+        }
+        (*program)/declarations = declaration + "\n" + (*program)/declarations
+    }
+
+    def outputs(*deepx/train/differentiation/Program/ #program) -> (*[]char/utf32 #body) {
+        index:int64 = 0
+        text:[]char/utf32 = ""
+        count:int64 = kvspace/_listlen((*program)/destinations/)
+        while (index < count) {
+            kvspace/_listat((*program)/destinations/,index) -> key:[]char/utf8
+            target:[]char/utf32 = (*program)/destinations/{key}
+            expression:[]char/utf32 = (*program)/derivatives/{key}
+            (*program)/types/{key} -> kind:[]char/utf32
+            if (string/_cmp(kind,"float64") == 0) {
+                if (string/_len(expression) == 0) { expression = "0.0" }
+            } else if (string/_len(expression) == 0) {
+                expression = "compactarray/_fill(0.0)"
+            } else { expression = "compactarray/_copy(" + expression + ")" }
+            text = text + "    " + expression + " -> " + target + "\n"
+            index = index + 1
+        }
+        text -> *body
+    }
+}
+
+lib deepx/train {
+    def differentiate(*[]char/utf32 #function) -> (*[]char/utf32 #backward) {
+        kvlang/_function(*function) -> original/:map
+        original/error -> error:[]char/utf32
+        if (string/_len(error) > 0) {
+            "error: " + error -> *backward
+            return
+        }
+        program/:deepx/train/differentiation/Program/ = {}
+        inputs:[]char/utf32 = ""
+        outputs:[]char/utf32 = ""
+        zero:int64 = 0
+        original/reads/{zero} -> reads:int64
+        original/writes/{zero} -> writes:int64
+        if (reads == 0 || writes < 1 || writes > 2) {
+            "error: " + *function + " expected inputs and one primary output" -> *backward
+            return
+        }
+        pointer:int64 = 4
+        optional_pointer:int64 = 5
+        if (writes == 2) {
+            deepx/train/differentiation/parameter(original/,2) -> auxiliary:[]char/utf32, auxiliary_flags:int64
+            if (auxiliary_flags != optional_pointer) {
+                "error: " + *function + " .param/[0,2] expected optional output" -> *backward
+                return
+            }
+        }
+        index:int64 = 1
+        while (index <= reads) {
+            deepx/train/differentiation/parameter(original/,-index) -> kind:[]char/utf32, flags:int64
+            number:[]char/utf32 = string/_formatint(index,10)
+            discrete:bool = string/_cmp(kind,"int64") == 0
+            group:bool = string/_find(kind,"/") >= 0 && string/_find(kind,"[") != 0
+            if (flags != pointer || (!discrete && !group && string/_cmp(kind,"float64") != 0 && string/_find(kind,"]float64") < 0)) {
+                "error: " + *function + " .param/[0,-" + number + "] unsupported input " + kind -> *backward
+                return
+            }
+            inputs = inputs + "*" + kind + " #input" + number + ", "
+            if (!discrete) {
+                if (!group) {
+                    string/_encode("input" + number) -> key:[]char/utf8
+                    "*gradient" + number -> program/destinations/{key}
+                    kind -> program/types/{key}
+                    "" -> program/derivatives/{key}
+                }
+                if (string/_len(outputs) > 0) { outputs = outputs + ", " }
+                outputs = outputs + "*" + kind + " #gradient" + number
+            }
+            index = index + 1
+        }
+        deepx/train/differentiation/parameter(original/,1) -> result:[]char/utf32, result_flags:int64
+        if (string/_len(outputs) == 0) {
+            "error: " + *function + " no differentiable input" -> *backward
+            return
+        }
+        if (result_flags != pointer || (string/_cmp(result,"float64") != 0 && string/_find(result,"]float64") < 0)) {
+            "error: " + *function + " .param/[0,1] unsupported output " + result -> *backward
+            return
+        }
+        deepx/train/differentiation/transform(original/,1) -> program/, problem:[]char/utf32
+        if (string/_len(problem) != 0) {
+            "error: " + *function + ":" + problem -> *backward
+            return
+        }
+        deepx/train/differentiation/outputs(program/) -> assignments:[]char/utf32
+        name:[]char/utf32 = "derivative/" + *function
+        signature:[]char/utf32 = "def " + name + "(" + inputs + "*" + result + " #upstream) -> (" + outputs + ") {\n"
+        kvlang/_layout(signature + program/declarations + program/reverse + assignments + "}\n") -> status:[]char/utf32
+        if (string/_len(status) > 0) {
+            status -> *backward
+            return
+        }
+        name -> *backward
+    }
+}

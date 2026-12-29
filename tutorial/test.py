@@ -43,7 +43,9 @@ def prepare(store):
         assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"unsupported c" in rejected.stderr, rejected
     kernels = ("_copy", "_println", "compactarray/_at", "compactarray/_set", "compactarray/_fill",
                "compactarray/_copy", "compactarray/_numel", "compactarray/_shape", "compactarray/_reinterpret", "compactarray/_reshape",
-               "networld/fs/_read", "string/_encode", "string/_cmp")
+               "networld/fs/_read", "string/_encode", "string/_cmp", "string/_len",
+               "string/_formatint", "string/_find", "string/_concat", "string/_slice", "struct/_new", "map/_new",
+               "kvspace/_listlen", "kvspace/_listat", "kvlang/_resolvekey", "kvlang/_function", "kvlang/_layout")
     subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
                     tensor], check=True)
     with connection(store) as handle:
@@ -51,9 +53,19 @@ def prepare(store):
         assert definition.read(b".implementation/cpu/c/target") == b"host"
         assert definition.read(b".src/cpu/c/tensor.c") == tensor.read_bytes()
     sources = ("lib/linear", "lib/model/mlp/loader", "lib/model/mlp/forward", "lib/train/loss", "lib/train/optimizer",
-               "lib/model/mlp/backward", "tutorial/mlp", "tutorial/01-forward", "tutorial/02-backward", "tutorial/03-train")
+               "lib/train/differentiate", "lib/model/mlp/backward", "tutorial/mlp", "tutorial/01-forward", "tutorial/02-backward")
     for source in sources:
         subprocess.run([command, project / (source + ".kv"), store], check=True, stdout=subprocess.DEVNULL)
+    with connection(store) as handle:
+        original = test.Definition(handle, model + "/forward")
+        source = original.read(b".src")
+        created = original.read("‥ctime".encode())
+        names = test.execute(store, "/lib/tutorial/differentiate")
+        assert names == ["derivative/" + model + "/forward", "derivative/deepx/train/half_squared_error"], names
+        assert source == original.read(b".src") and created == original.read("‥ctime".encode())
+        for name in names:
+            assert test.Definition(handle, name).read(b".src").startswith(f"def {name}(".encode())
+    subprocess.run([command, tutorial / "03-train.kv", store], check=True, stdout=subprocess.DEVNULL)
 
 
 @contextmanager
@@ -124,20 +136,133 @@ def compare_pytorch(data, step):
         for key, tensor in zip(keys, (features, target, rate, *weights)):
             kind = inference.array_type(tensor.shape) if tensor.ndim else "float64"
             data.put(key, tensor.numpy().tobytes(), kind)
-        for weight in weights:
-            weight.requires_grad_()
+        for tensor in (features, *weights):
+            tensor.requires_grad_()
         hidden = torch.relu(linear(features, *weights[:2]))
         prediction = linear(hidden, *weights[2:])[0]
         loss = 0.5 * (prediction - target).square()
-        slopes = torch.autograd.grad(loss, weights)
-        expected = torch.cat([slope.flatten() for slope in slopes])
+        input_slope, *slopes = torch.autograd.grad(loss, (features, *weights))
+        expected = torch.cat([input_slope, *(slope.flatten() for slope in slopes)])
         updated = torch.cat([(weight.detach() - rate * slope).flatten() for weight, slope in zip(weights, slopes)])
         value, error, gradient, actual = step()
-        for observed, reference in ((value, prediction), (error, loss), (gradient, expected), (actual, updated)):
+        input_gradient = struct.unpack("<2d", data.get("input_gradient"))
+        derivatives = torch.tensor([*input_gradient, *gradient], dtype=torch.float64)
+        torch.testing.assert_close(derivatives, expected, atol=1e-12, rtol=1e-12)
+        maximum = max(maximum, (derivatives - expected).abs().max().item())
+        for observed, reference in ((value, prediction), (error, loss), (actual, updated)):
             result = torch.tensor(observed, dtype=torch.float64)
             torch.testing.assert_close(result, reference.detach(), atol=1e-12, rtol=1e-12)
-        maximum = max(maximum, (torch.tensor(gradient, dtype=torch.float64) - expected).abs().max().item())
-    print(f"PASS PyTorch CPU, 1105 gradients and updates, max gradient error {maximum:.3g}", flush=True)
+    print(f"PASS PyTorch CPU, 130 input gradients, 1105 weight gradients and updates, max gradient error {maximum:.3g}", flush=True)
+
+
+def check_transform(store):
+    source = """def install(*[]char/utf32 #source) -> (*[]char/utf32 #result) {
+    kvlang/_layout(*source) -> *result
+}
+def inspect(*[]char/utf32 #name) -> (*map #result) {
+    kvlang/_function(*name) -> *result/
+}"""
+    subprocess.run([tools / "kvlanglayout", "/dev/stdin", store], input=source, text=True, check=True, stdout=subprocess.DEVNULL)
+    formulas = """def polynomial(*float64 #x) -> (*float64 #output) {
+    *x × *x + *x -> *output
+}
+def overwrite(*float64 #x) -> (*float64 #output) {
+    value:float64 = *x
+    value = value × value
+    value × *x + *x -> *output
+}
+def ratio(*float64 #x, *float64 #y) -> (*float64 #output) {
+    (*x - *y) ÷ *y -> *output
+}
+def broadcast(*[2]float64 #input, *float64 #bias) -> (*float64 #output) {
+    left:float64 = (*input)[0] + *bias
+    right:float64 = (*input)[1] + *bias
+    left × right + (*input)[0] -> *output
+}
+def gather(*[3]float64 #input, *int64 #index) -> (*float64 #output) {
+    (*input)[*index] × (*input)[*index] + (*input)[0] -> *output
+}
+def matrix(*[2,3]float64 #values) -> (*float64 #output) {
+    (*values)[1,2] × (*values)[0,2] - (*values)[1,2] -> *output
+}
+def shared(*[2]float64 #input, *[2,2]float64 #weight, *[2]float64 #bias) -> (*[2]float64 #output) {
+    deepx/linear(*input, *weight, *bias) -> hidden:[]float64
+    deepx/linear(hidden, *weight, *bias) -> *output
+}
+def effect(*float64 #x) -> (*float64 #output) {
+    _println(*x)
+    *x -> *output
+}"""
+    with connection(store) as handle:
+        test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
+        data = inference.Definition(handle, test.space, "/test/")
+
+        def transform(function, argument):
+            data.put("argument", argument.encode("utf-32le"), "[]char/utf32")
+            assert run(store, function, ("argument",), ("result",)) == []
+            return data.get("result").decode("utf-32le")
+
+        assert transform("install", formulas) == ""
+        assert transform("install", "def polynomial() -> () { missing() }").startswith("error:")
+        assert transform("install", "polynomial(1.0) -> result:float64") == "init"
+        differentiate = "deepx/train/differentiate"
+        for name in ("polynomial", "overwrite", "ratio", "broadcast", "gather", "matrix", "shared"):
+            assert transform(differentiate, name) == "derivative/" + name, name
+        assert transform(differentiate, "effect") == "error: effect:2:5 .text/[1,0] no derivative for _println"
+        for name in ("missing", "kvlang/_layout"):
+            assert transform(differentiate, name).startswith("error: expected rwfunc"), name
+        data.put("name", (model + "/forward").encode("utf-32le"), "[]char/utf32")
+        run(store, "inspect", ("name",), ("program/",))
+        for key, expected in (("flags/@[2]int64:0,2", 5), ("reads/@int64:1", 3), ("writes/@int64:1", 1),
+                              ("lines/@int64:1", 2), ("columns/@int64:1", 9)):
+            assert struct.unpack("<q", data.get("program/" + key)) == (expected,), key
+        assert data.get("program/names/@[2]int64:1,0").decode("utf-32le") == "deepx/linear"
+        assert data.get("program/types/@[2]int64:1,-2").decode("utf-32le") == "[4,2]float64"
+        definition = inference.Definition(handle, test.space, "/lib/effect/")
+        body = definition.get(".src")
+        definition.put(".src", body.replace(b"_println(*x)", b"*x + *x -> sum:float64"))
+        assert ".src does not match .param or .text" in transform(differentiate, "effect")
+        definition.put(".src", body)
+    print("PASS generated seven ordinary backward functions before any sample, rejecting effects and inconsistent definitions", flush=True)
+
+
+def check_derivatives(store, data):
+    def put(key, values, shape=()):
+        data.put(key, struct.pack(f"<{len(values)}d", *values), inference.array_type(shape) if shape else "float64")
+
+    def verify(name, inputs, reference):
+        outputs = tuple(f"{name}_gradient{index}" for index in range(len(reference)))
+        run(store, "derivative/" + name, inputs, outputs)
+        for key, expected in zip(outputs, reference):
+            actual = struct.unpack(f"<{len(expected)}d", data.get(key))
+            for value, target in zip(actual, expected):
+                check_close(value, target)
+
+    for x, y, seed in ((2.0, 3.0, 1.0), (-1.75, 4.0, -0.5), (0.0, -0.25, 2.0)):
+        put("x", [x])
+        put("y", [y])
+        put("seed", [seed])
+        verify("polynomial", ("x", "seed"), [[seed * (2 * x + 1)]])
+        verify("overwrite", ("x", "seed"), [[seed * (3 * x * x + 1)]])
+        verify("ratio", ("x", "y", "seed"), [[seed / y], [-seed * x / (y * y)]])
+    put("seed", [1.0])
+    put("pair", [2, 3], (2,))
+    put("offset", [1])
+    verify("broadcast", ("pair", "offset", "seed"), [[5, 3], [7]])
+    put("vector", [1, 2, 3], (3,))
+    for index in range(3):
+        data.put("index", struct.pack("<q", index), "int64")
+        expected = [1.0, 0.0, 0.0]
+        expected[index] += 2 * (index + 1)
+        verify("gather", ("vector", "index", "seed"), [expected])
+    put("matrix", range(1, 7), (2, 3))
+    verify("matrix", ("matrix", "seed"), [[0, 0, 6, 0, 0, 2]])
+    put("features", [1, 2], (2,))
+    put("weight", [1, 2, 3, 4], (2, 2))
+    put("bias", [1, 1], (2,))
+    put("upstream_pair", [1, 2], (2,))
+    verify("shared", ("features", "weight", "bias", "upstream_pair"), [[37, 54], [13, 26, 22, 44], [8, 12]])
+    print("PASS scalar derivatives, overwritten values, broadcast, repeated indices and shared parameters", flush=True)
 
 
 def check_gradients(store, data, pytorch):
@@ -151,9 +276,16 @@ def check_gradients(store, data, pytorch):
         inputs = ("sample/weights/", "sample/input")
         run(store, model + "/forward", inputs, ("prediction", "activation"))
         data.put("value", data.get("prediction"), "float64")
-        run(store, "deepx/train/half_squared_error", ("value", "sample/target"), ("loss", "derivative"))
-        run(store, model + "/backward", (*inputs, "activation", "derivative"), ("gradient/",))
-        run(store, model + "/train", ("sample/input", "sample/target", "rate"), ("sample/weights/", "step_loss"))
+        run(store, "deepx/train/half_squared_error", ("value", "sample/target"), ("loss",))
+        run(store, "derivative/deepx/train/half_squared_error", ("value", "sample/target", "one"),
+            ("slope", "target_gradient"))
+        difference = values("value")[0] - values("sample/target")[0]
+        assert values("slope") == [difference] and values("target_gradient") == [-difference]
+        data.put("upstream", data.get("slope"), "[1]float64")
+        run(store, "derivative/" + model + "/forward", (*inputs, "upstream"), ("gradient/", "input_gradient"))
+        run(store, model + "/backward", (*inputs, "activation", "slope"), ("reference/",))
+        assert parameters("gradient/") == parameters("reference/")
+        run(store, "tutorial/step", ("sample/input", "sample/target", "rate"), ("sample/weights/", "step_loss"))
         assert values("step_loss") == values("loss")
         return values("prediction")[0], values("loss")[0], parameters("gradient/"), parameters("sample/weights/")
 
@@ -164,6 +296,7 @@ def check_gradients(store, data, pytorch):
         return 0.5 * (prediction - target) ** 2
 
     rate = 0.005
+    data.put("one", struct.pack("<d", 1.0), "float64")
     data.put("rate", struct.pack("<d", rate), "float64")
     for signs in (*product((-1, 1), repeat=4), (0, 0, 0, 0)):
         run(store, "tutorial/sample", writes=("sample/",))
@@ -205,13 +338,13 @@ def check_resume(store, data, expected):
             if interrupt and step == 3:
                 previous = weights()
                 bindings = ["--read=/test/" + key for key in inputs] + ["--write=/test/" + key for key in outputs]
-                identifier = test.execute(store, "/lib/" + model + "/train", steps=16, bindings=bindings)
+                identifier = test.execute(store, "/lib/tutorial/step", steps=16, bindings=bindings)
                 while weights() == previous:
                     test.execute(store, identifier, steps=16)
                 assert weights()[-1] == previous[-1]
                 assert test.execute(store, identifier) == []
             else:
-                run(store, model + "/train", inputs, outputs)
+                run(store, "tutorial/step", inputs, outputs)
             loss, = struct.unpack("<d", data.get("step_loss"))
             check_close(loss, expected[step])
             history.append((loss, weights()))
@@ -277,7 +410,14 @@ def check_shapes(store, data):
             assert "deepx/linear" in str(error) and "[missing-write]" in str(error), error
         else:
             raise AssertionError(shape)
-    print("PASS linear rejects invalid rank, transposed dimensions and surplus rows", flush=True)
+    for field in ("hidden_bias", "output_weight"):
+        try:
+            run(store, "deepx/accumulate", ("sample/weights/hidden_weight", "sample/weights/" + field), ("bad_sum",))
+        except RuntimeError as error:
+            assert "deepx/accumulate" in str(error) and "[missing-write]" in str(error), error
+        else:
+            raise AssertionError(field)
+    print("PASS linear and gradient accumulation reject incompatible tensor shapes", flush=True)
 
 
 def check_lessons(store, pytorch):
@@ -296,6 +436,7 @@ def check_lessons(store, pytorch):
         data = inference.Definition(handle, test.space, "/test/")
         check_loader(store, data)
         check_shapes(store, data)
+        check_derivatives(store, data)
         check_gradients(store, data, pytorch)
         data.put("rate", struct.pack("<d", 0.005), "float64")
         check_resume(store, data, losses)
@@ -552,6 +693,7 @@ def main():
         store = f"shm://{directory}/library"
         prepare(store)
         check_plan(store)
+        check_transform(store)
         expected = check_lessons(store, options.pytorch)
         if options.v9:
             command = [tools / "v9", "compile", store, "/lib/deepx/", "--rwfunc-only"]
@@ -561,6 +703,11 @@ def main():
             for name in ("_relu", "train/_half_squared_error", "train/_gradient_descent"):
                 assert f"/lib/deepx/{name}/cpu/" in result.stdout, result.stderr
             assert f"/lib/{model}/update/.region/" in result.stdout, result.stderr
+            result = subprocess.run([tools / "v9", "compile", store, "/lib/derivative/", "--rwfunc-only"],
+                                    capture_output=True, text=True, check=True)
+            assert "/lib/derivative/deepx/train/_half_squared_error/cpu/" in result.stdout, result.stderr
+            for name in ("_polynomial", "_overwrite", "_ratio"):
+                assert f"/lib/derivative/{name}/cpu/" in result.stdout, result.stderr
             assert check_lessons(store, options.pytorch) == expected
     if options.layouts:
         check_inference_layouts()
