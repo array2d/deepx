@@ -20,14 +20,25 @@ deepx = Path(__file__).resolve().parents[2] / "lib"
 project = deepx.parents[1] / "kvlang"
 sys.path.insert(0, str(project))
 tutorial = deepx.parent / "tutorial"
-shapes = ((2,), (4, 2), (4,), (1, 4), (1,))
 
 
-def operators():
+def layer_shapes(width):
+    return ((2,), (width, 2), (width,), (1, width), (1,))
+
+
+shapes = layer_shapes(4)
+
+
+def operators(width=4):
+    dimensions = layer_shapes(width)
+    hidden = dimensions[:3]
+    output = dimensions[2:]
     return (
-        ("linear2x4", linear, shapes[:3], 4),
-        ("relu4", relu, ((4,),), 4),
-        ("linear4x1", linear, ((4,), *shapes[3:]), 1),
+        (f"linear2x{width}", linear, hidden, width, (2, width, False)),
+        (f"relu{width}", relu, ((width,),), width, (width,)),
+        (f"linear{width}x1", linear, output, 1, (width, 1, False)),
+        (f"linear_relu2x{width}", linear, hidden, width, (2, width, True)),
+        (f"linear_relu_linear2x{width}x1", linear_relu_linear, dimensions, 1, (2, width, 1)),
     )
 
 
@@ -52,17 +63,23 @@ def caller():
     observe = "\n".join(
         f"    {source}[{index % 4}] -> *value{index}" for index, source in enumerate(["linear"] * 4 + ["activated"] * 4)
     )
-    return f"""def evaluate({parameters}) -> (*float64 #result) {{
+    def evaluate(entry, operation):
+        return f"""def {entry}({parameters}) -> (*float64 #result) {{
 {statements}
-    deepx/model/mlp/forward(weights/, tensor0) -> prediction:[1]float64
+    {operation} -> prediction:[1]float64
     cuda/_d2h(prediction) -> host_result:[1]float64
     host_result[0] -> *result
 }}
+"""
 
-def inspect_layers({parameters}) -> ({outputs}) {{
+    separate = evaluate("evaluate", "deepx/model/mlp/forward(weights/, tensor0)")
+    partial = evaluate("evaluate_partial", """deepx/slots/_linear_relu2x4(tensor0, weights/hidden_weight, weights/hidden_bias) -> hidden:[4]float64
+    deepx/slots/_linear4x1(hidden, weights/output_weight, weights/output_bias)""")
+    entire = evaluate("evaluate_entire", "deepx/slots/_linear_relu_linear2x4x1(tensor0, weights/hidden_weight, weights/hidden_bias, weights/output_weight, weights/output_bias)")
+    return separate + partial + entire + f"""def inspect_layers({parameters}) -> ({outputs}) {{
 {statements}
-    deepx/linear2x4(tensor0, weights/hidden_weight, weights/hidden_bias) -> hidden:[4]float64
-    deepx/relu4(hidden) -> activation:[4]float64
+    deepx/slots/_linear2x4(tensor0, weights/hidden_weight, weights/hidden_bias) -> hidden:[4]float64
+    deepx/slots/_relu4(hidden) -> activation:[4]float64
     cuda/_d2h(hidden) -> linear:[4]float64
     cuda/_d2h(activation) -> activated:[4]float64
 {observe}
@@ -104,7 +121,7 @@ def layout(store, interface, testing):
         check=True,
     )
     message = ctypes.create_string_buffer(4096)
-    for name, _, dimensions, outputs in operators():
+    for name, _, dimensions, outputs, _ in operators():
         reads = (ctypes.c_char_p * len(dimensions))(*(array_type(shape).encode() for shape in dimensions))
         writes = (ctypes.c_char_p * 1)(array_type((outputs,)).encode())
         status = interface.kvlangLayoutDefineRwkernel(
@@ -134,7 +151,7 @@ def layout(store, interface, testing):
     print("layout: deepx/model/mlp/forward", flush=True)
 
 
-def linear(name, inputs, outputs):
+def linear(name, inputs, outputs, rectify):
     import tilelang.language as T
 
     @T.prim_func
@@ -151,7 +168,37 @@ def linear(name, inputs, outputs):
                 total[0] = read3_bias[column]
                 for index in T.unroll(inputs):
                     total[0] += read1_features[index] * read2_weight[column, index]
+                if rectify:
+                    total[0] = T.max(total[0], T.float64(0))
                 write1_result[column] = total[0]
+
+    return compute
+
+
+def linear_relu_linear(name, inputs, width, outputs):
+    import tilelang.language as T
+
+    @T.prim_func
+    def compute(
+        read1_features: T.Tensor((inputs,), "float64"),
+        read2_weight: T.Tensor((width, inputs), "float64"),
+        read3_bias: T.Tensor((width,), "float64"),
+        read4_weight: T.Tensor((outputs, width), "float64"),
+        read5_bias: T.Tensor((outputs,), "float64"),
+        write1_result: T.Tensor((outputs,), "float64"),
+    ):
+        with T.Kernel(T.ceildiv(outputs, 128), threads=128, name=name) as block:
+            row = block * 128 + T.get_thread_binding()
+            if row < outputs:
+                total = T.alloc_local((1,), "float64")
+                activation = T.alloc_local((1,), "float64")
+                total[0] = read5_bias[row]
+                for hidden in T.unroll(width):
+                    activation[0] = read3_bias[hidden]
+                    for column in T.unroll(inputs):
+                        activation[0] += read1_features[column] * read2_weight[hidden, column]
+                    total[0] += T.max(activation[0], T.float64(0)) * read4_weight[row, hidden]
+                write1_result[row] = total[0]
 
     return compute
 
@@ -169,11 +216,11 @@ def relu(name, width):
     return compute
 
 
-def lower_operator(name, factory, dimensions, outputs, architecture):
+def lower_operator(name, factory, parameters, architecture):
     import tilelang
 
     target = tilelang.tvm.target.Target({"kind": "cuda", "arch": architecture})
-    arguments = (f"_{name}", *dimensions[0], *([outputs] if factory is linear else []))
+    arguments = (f"_{name}", *parameters)
     python = inspect.getsource(factory) + f"\nprogram = {factory.__name__}{arguments!r}\n"
     function = factory(*arguments)
     lowered = tilelang.lower(function, target=target)
@@ -258,15 +305,15 @@ class Definition:
         ctypes.memmove(address, body + metadata, len(body) + len(metadata))
 
 
-def publish_operators(store, space, library, target):
+def publish_operators(store, space, library, target, width=4):
     import tilelang
 
     root = Path(tilelang.__file__).parent
     architecture = target.path.decode().split("/")[-1]
     declarations = []
     sources = {}
-    for name, factory, dimensions, outputs in operators():
-        python, cuda = lower_operator(name, factory, dimensions, outputs, architecture)
+    for name, factory, dimensions, outputs, parameters in operators(width):
+        python, cuda = lower_operator(name, factory, parameters, architecture)
         reads = list(map(array_type, dimensions))
         declarations.append(operation_source("deepx/slots", name, reads, [array_type((outputs,))], cuda))
         sources[name] = python
@@ -296,14 +343,11 @@ def verify(runtime, engine, definitions, submit):
     cases[2, -1] = -0.25
     cases[3, 10:14] = [-2, 0, 3, 1]
     cases[3, 14:18] = [1, -1, 4, 2]
-    actual = numpy.empty(len(cases))
-    expected = numpy.empty_like(actual)
     layers = numpy.empty((len(cases), 9))
     reference = numpy.empty_like(layers)
     output = ctypes.c_double()
 
-    def evaluate(row, intermediate=None, stale=False):
-        function = b"inspect_layers" if intermediate is not None else b"evaluate"
+    def evaluate(row, function, intermediate=None, stale=False):
         results = intermediate.ctypes.data_as(ctypes.c_void_p) if intermediate is not None else ctypes.byref(output)
         count = 8 if intermediate is not None else 1
         identifier = ctypes.c_uint64()
@@ -333,17 +377,19 @@ def verify(runtime, engine, definitions, submit):
         finally:
             check(engine.destroyvthread(ctypes.byref(runtime), identifier), "destroyvthread")
 
+    entries = (b"evaluate", b"evaluate_partial", b"evaluate_entire")
+    observations = numpy.empty((len(cases), len(entries)))
     for index, row in enumerate(cases):
-        evaluate(row)
-        actual[index] = output.value
+        for column, entry in enumerate(entries):
+            evaluate(row, entry)
+            observations[index, column] = output.value
         inputs, hidden, bias, weights, offset = torch.from_numpy(row).split([2, 8, 4, 4, 1])
         linear_result = torch.nn.functional.linear(inputs, hidden.reshape(4, 2), bias)
         activation = torch.relu(linear_result)
         result = torch.nn.functional.linear(activation, weights.reshape(1, 4), offset)
-        expected[index] = result.item()
         reference[index] = torch.cat((linear_result, activation, result)).numpy()
-        evaluate(row, layers[index])
-        layers[index, -1] = actual[index]
+        evaluate(row, b"inspect_layers", layers[index])
+        layers[index, -1] = observations[index, 0]
     numpy.testing.assert_allclose(layers, reference, rtol=1e-12, atol=1e-12)
     print(
         "Explicit layer readback and prediction",
@@ -354,17 +400,21 @@ def verify(runtime, engine, definitions, submit):
             for section in (slice(4), slice(4, 8), slice(8, 9))
         ],
     )
-    numpy.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
-    print(f"forward: {len(cases)} passed, first={actual[0]}, max error vs PyTorch CPU={max(abs(actual - expected)):.3g}")
+    expected = reference[:, -1]
+    for entry, result in zip(entries, observations.T):
+        numpy.testing.assert_allclose(result, expected, rtol=1e-12, atol=1e-12)
+        print(f"{entry.decode()}: {len(cases)} passed, max error vs PyTorch CPU={max(abs(result - expected)):.3g}")
+    consumers = {"linear2x4": 0, "relu4": 0, "linear4x1": 0, "linear_relu2x4": 1, "linear_relu_linear2x4x1": 2}
     for name, (definition, timestamp) in definitions.items():
         key = ".implementation/cuda/‥ctime"
+        column = consumers[name]
         definition.put(key, struct.pack("<q", time.time_ns()), "int64")
         try:
-            evaluate(cases[0], stale=True)
+            evaluate(cases[0], entries[column], stale=True)
         finally:
             definition.put(key, timestamp, "int64")
-        evaluate(cases[0])
-        numpy.testing.assert_equal(output.value, actual[0])
+        evaluate(cases[0], entries[column])
+        numpy.testing.assert_equal(output.value, observations[0, column])
         print(f"_{name}: stale code rejected, restored forward={output.value}")
 
 

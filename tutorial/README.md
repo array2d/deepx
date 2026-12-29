@@ -105,7 +105,7 @@ python3 -B rwkernel/tool/tilelang_forward.py --publish "$directory/mlp"
 
 默认用 CPU 解释执行，训练本身只调用 KVLang。测试可叠加以下选项。
 
-- `--cuda` 需要第四课的环境、NumPy 和 PyTorch，验证跨进程恢复和 260 组前向结果。
+- `--cuda` 需要第四课的环境、NumPy 和 PyTorch。对同一批 260 组输入，分别检验逐层执行、首层与激活融合、整段融合，另检查跨进程恢复和更改实现后的失效行为。整段读写码只返回预测值，需要保留激活时应选前两种实现。
 - `--layouts` 需要构建 `rwkernelcuda`，检查[语言模型布局](05-inference.md#先检查布局)，无需显卡和权重。
 - `--nvprof /usr/local/cuda-12.6/bin/nvprof` 在支持该工具的 GPU 上运行第四课并核对设备记录。一次分层预测上传 5 个数组共 152 字节，依次启动两个线性变换和中间的激活，下载 8 字节的预测值。
 - `--pytorch` 用 PyTorch 的 CPU 自动求导独立计算 65 组参考结果，逐项核对预测、损失、1,105 个参数梯度及更新。参考梯度只用于比较。
