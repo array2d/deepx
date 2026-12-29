@@ -32,7 +32,7 @@ lib deepx/infer/batch {
 
     def open_schedule() -> (*deepx/infer/batch/Schedule/ #schedule) {
         deepx/_empty() -> (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages
-        compactarray/_fill() -> (*schedule)/limits
+        ndarray/_fill() -> (*schedule)/limits
         0 -> (*schedule)/admissions
         0 -> (*schedule)/mixed
         0 -> (*schedule)/rounds
@@ -79,7 +79,7 @@ lib deepx/infer/batch {
         inplace *[4,24,2,512,2,64]float32 #cache, inplace *deepx/infer/batch/Schedule/ #schedule,
         inplace *[4]int64 #owners, inplace *[]int64 #output, inplace *[]int64 #counts, *int64 #finished
     ) {
-        compactarray/_numel(*counts) -> width:int64
+        ndarray/_numel(*counts) -> width:int64
         lane_count:int64 = 4
         vocabulary_size:int64 = 151936
         active:int64 = 0
@@ -175,10 +175,10 @@ lib deepx/infer/batch {
         context_capacity:int64 = 512
         vocabulary_size:int64 = 151936
         lane_count:int64 = 4
-        compactarray/_numel(*prompt) -> total:int64
-        compactarray/_numel(*requests) -> slots:int64
-        compactarray/_numel(*counts) -> count:int64
-        compactarray/_numel(*output) -> capacity:int64
+        ndarray/_numel(*prompt) -> total:int64
+        ndarray/_numel(*requests) -> slots:int64
+        ndarray/_numel(*counts) -> count:int64
+        ndarray/_numel(*output) -> capacity:int64
         valid:bool = count > 0 && slots == count + count
         requests_total:int64 = 0
         index:int64 = 0
@@ -203,8 +203,8 @@ lib deepx/infer/batch {
             cuda/_h2d(*prompt) -> input:[]int64
             deepx/infer/batch/open_schedule() -> schedule/:deepx/infer/batch/Schedule/
             deepx/infer/upload_sampling(*policies/) -> sampling/:deepx/infer/BatchSampling/
-            compactarray/_fill(-1) -> owners:[4]int64
-            compactarray/_fill() -> admission:[4,3]int64
+            ndarray/_fill(-1) -> owners:[4]int64
+            ndarray/_fill() -> admission:[4,3]int64
             next:int64 = 0
             begin:int64 = 0
             finished_requests:int64 = 0

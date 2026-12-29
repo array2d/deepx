@@ -1,12 +1,12 @@
 lib deepx {
     def linear(*[]float64 #input, *[+]float64 #weight, *[]float64 #bias) -> (*[]float64 #output) {
-        compactarray/_numel(*input) -> columns:int64
-        compactarray/_numel(*bias) -> rows:int64
-        compactarray/_shape(*weight) -> dimensions:[]int64
-        compactarray/_numel(dimensions) -> rank:int64
+        ndarray/_numel(*input) -> columns:int64
+        ndarray/_numel(*bias) -> rows:int64
+        ndarray/_shape(*weight) -> dimensions:[]int64
+        ndarray/_numel(dimensions) -> rank:int64
         if (rank != 2) { return }
         if (dimensions[0] != rows || dimensions[1] != columns) { return }
-        compactarray/_copy(*bias) -> *output
+        ndarray/_copy(*bias) -> *output
         row:int64 = 0
         while (row < rows) {
             value:float64 = (*bias)[row]
@@ -21,7 +21,7 @@ lib deepx {
     }
 
     def relu() -> (inplace *[]float64 #values) {
-        compactarray/_numel(*values) -> count:int64
+        ndarray/_numel(*values) -> count:int64
         index:int64 = 0
         while (index < count) {
             if ((*values)[index] <= 0.0) { 0.0 -> (*values)[index] }
@@ -32,15 +32,15 @@ lib deepx {
     def linear_backward(
         *[]float64 #input, *[+]float64 #weight, *[]float64 #upstream
     ) -> (*[]float64 #input_gradient, *[+]float64 #weight_gradient, *[]float64 #bias_gradient) {
-        compactarray/_numel(*input) -> columns:int64
-        compactarray/_numel(*upstream) -> rows:int64
-        compactarray/_shape(*weight) -> dimensions:[]int64
-        compactarray/_numel(dimensions) -> rank:int64
+        ndarray/_numel(*input) -> columns:int64
+        ndarray/_numel(*upstream) -> rows:int64
+        ndarray/_shape(*weight) -> dimensions:[]int64
+        ndarray/_numel(dimensions) -> rank:int64
         if (rank != 2) { return }
         if (dimensions[0] != rows || dimensions[1] != columns) { return }
-        compactarray/_copy(*input) -> *input_gradient
-        compactarray/_copy(*weight) -> *weight_gradient
-        compactarray/_copy(*upstream) -> *bias_gradient
+        ndarray/_copy(*input) -> *input_gradient
+        ndarray/_copy(*weight) -> *weight_gradient
+        ndarray/_copy(*upstream) -> *bias_gradient
         column:int64 = 0
         while (column < columns) {
             sum:float64 = 0.0
@@ -56,10 +56,10 @@ lib deepx {
     }
 
     def relu_backward(*[]float64 #activation, *[]float64 #upstream) -> (*[]float64 #gradient) {
-        compactarray/_numel(*activation) -> count:int64
-        compactarray/_numel(*upstream) -> length:int64
+        ndarray/_numel(*activation) -> count:int64
+        ndarray/_numel(*upstream) -> length:int64
         if (count != length) { return }
-        compactarray/_copy(*upstream) -> *gradient
+        ndarray/_copy(*upstream) -> *gradient
         index:int64 = 0
         while (index < count) {
             if ((*activation)[index] <= 0.0) { 0.0 -> (*gradient)[index] }
@@ -68,10 +68,10 @@ lib deepx {
     }
 
     def zeros_like(*[+]float64 #source) -> (*[+]float64 #zeros) {
-        compactarray/_shape(*source) -> shape:[]int64
-        compactarray/_numel(shape) -> rank:int64
+        ndarray/_shape(*source) -> shape:[]int64
+        ndarray/_numel(shape) -> rank:int64
         if (rank < 1 || rank > 2) { return }
-        compactarray/_copy(*source) -> *zeros
+        ndarray/_copy(*source) -> *zeros
         row:int64 = 0
         while (row < shape[0]) {
             if (rank == 1) {
@@ -88,17 +88,17 @@ lib deepx {
     }
 
     def accumulate(*[+]float64 #previous, *[+]float64 #contribution) -> (*[+]float64 #gradient) {
-        compactarray/_shape(*previous) -> shape:[]int64
-        compactarray/_shape(*contribution) -> other:[]int64
-        compactarray/_numel(shape) -> rank:int64
-        compactarray/_numel(other) -> axes:int64
+        ndarray/_shape(*previous) -> shape:[]int64
+        ndarray/_shape(*contribution) -> other:[]int64
+        ndarray/_numel(shape) -> rank:int64
+        ndarray/_numel(other) -> axes:int64
         if (rank != axes || rank < 1 || rank > 2) { return }
         axis:int64 = 0
         while (axis < rank) {
             if (shape[axis] != other[axis]) { return }
             axis = axis + 1
         }
-        compactarray/_copy(*previous) -> *gradient
+        ndarray/_copy(*previous) -> *gradient
         row:int64 = 0
         while (row < shape[0]) {
             if (rank == 1) {

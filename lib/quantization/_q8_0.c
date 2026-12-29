@@ -19,8 +19,8 @@ static int rwkernel_quantization_q8_0(const RWKernelCall *call) {
     if (call->count != 1) return -EINVAL;
     const KVLangSlot input = call->inputs[0];
     int64_t dimensions[KVLANG_XVALUE_COMPACT_MAX_AXES];
-    CompactShape shape;
-    int status = compact_inspect(input, dimensions, &shape);
+    NdarrayShape shape;
+    int status = ndarray_inspect(input, dimensions, &shape);
     if (status) return status;
     bool words = !strcmp(shape.element, "uint16");
     if (!words && strcmp(shape.element, "float32")) return -EINVAL;

@@ -28,8 +28,8 @@ lib deepx/infer {
         context_capacity:int64 = 512
         vocabulary_size:int64 = 151936
         verification_rows:int64 = 4
-        compactarray/_numel(*prompt) -> length:int64
-        compactarray/_numel(*tokens) -> capacity:int64
+        ndarray/_numel(*prompt) -> length:int64
+        ndarray/_numel(*tokens) -> capacity:int64
         valid:bool = length > 0 && length <= context_capacity && *limit > 0 && *limit <= capacity
         (*sampling)/repetition -> penalty:float64
         (*sampling)/presence -> presence:float64
@@ -64,7 +64,7 @@ lib deepx/infer {
             if (replay) {
                 end = index + *limit
                 if (end > previous) { end = previous }
-                compactarray/_slice(*history, 0, end) -> prior:[]int64
+                ndarray/_slice(*history, 0, end) -> prior:[]int64
                 cuda/_h2d(prior) -> input:[]int64
                 deepx/_prefix(input) -> sequence:[512]int64
             } else {

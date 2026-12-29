@@ -13,14 +13,14 @@ lib deepx/model/mlp {
     def read_tensor(*[]char/utf8 #path, *map #tensor) -> (*[+]float64 #values) {
         string/_encode((*tensor)/dtype) -> dtype:[]char/utf32
         string/_cmp(dtype, "F64") -> order:int64
-        compactarray/_numel((*tensor)/shape) -> rank:int64
+        ndarray/_numel((*tensor)/shape) -> rank:int64
         if (order != 0 || rank < 1 || rank > 2) { return }
         networld/fs/_read(*path, (*tensor)/offset, (*tensor)/length) -> bytes:[]uint8
-        compactarray/_reinterpret(bytes) -> flat:[+]float64
+        ndarray/_reinterpret(bytes) -> flat:[+]float64
         if (rank == 2) {
-            compactarray/_reshape((*tensor)/shape[0], (*tensor)/shape[1]) -> flat
+            ndarray/_reshape((*tensor)/shape[0], (*tensor)/shape[1]) -> flat
         }
-        compactarray/_copy(flat) -> *values
+        ndarray/_copy(flat) -> *values
     }
 
     def load(*[]char/utf8 #path, *map #tensors) -> (*deepx/model/mlp/Weights/ #weights) {

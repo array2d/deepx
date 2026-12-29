@@ -57,7 +57,7 @@ def caller():
         arguments = [f"input{number}_{index}" for index in range(math.prod(shape))]
         names.extend(arguments)
         values = ", ".join(f"*{argument}" for argument in arguments)
-        body.append(f"    compactarray/_fill({values}) -> {destination}")
+        body.append(f"    ndarray/_fill({values}) -> {destination}")
     body.append("    cuda/_h2d(input) -> tensor0:[2]float64")
     body.append("    deepx/model/mlp/upload(host/) -> weights/:deepx/model/mlp/Weights/")
     parameters = ", ".join(f"*float64 #{name}" for name in names)
@@ -183,7 +183,7 @@ def tilelang_path(rows, save):
             conditions[slots[1].name] = not conditions[slots[-1].name]
         elif operation == "_branch" and slots[-1].name in conditions:
             successor = slots[-2 if conditions[slots[-1].name] else -3].bits
-        elif operation in ("deepx/linear", "deepx/relu", "compactarray/_copy"):
+        elif operation in ("deepx/linear", "deepx/relu", "ndarray/_copy"):
             calls.append(slots)
         else:
             raise ValueError(f"deepx/model/mlp/forward:{entry.line}:{entry.column}: unsupported TileLang operation {operation}")
@@ -201,7 +201,7 @@ def tilelang_plan(rows):
     inference = tilelang_path(rows, False)
     training = tilelang_path(rows, True)
     if ([call[0].name for call in inference] != ["deepx/linear", "deepx/relu", "deepx/linear"] or training[:-1] != inference
-            or training[-1][0].name != "compactarray/_copy"):
+            or training[-1][0].name != "ndarray/_copy"):
         raise ValueError("deepx/model/mlp/forward: expected two linear layers with one optional activation consumer")
     first, rectify, last = inference
     save = training[-1]
@@ -270,14 +270,14 @@ def layout(store, interface, testing):
             "rwkernel/_copy.c",
             "rwkernel/_println.c",
             "rwkernel/struct/_new.c",
-            "rwkernel/compactarray/_at.c",
-            "rwkernel/compactarray/_fill.c",
-            "rwkernel/compactarray/_numel.c",
-            "rwkernel/compactarray/_shape.c",
-            "rwkernel/compactarray/_copy.c",
-            "rwkernel/compactarray/_set.c",
-            "rwkernel/compactarray/_reinterpret.c",
-            "rwkernel/compactarray/_reshape.c",
+            "rwkernel/ndarray/_at.c",
+            "rwkernel/ndarray/_fill.c",
+            "rwkernel/ndarray/_numel.c",
+            "rwkernel/ndarray/_shape.c",
+            "rwkernel/ndarray/_copy.c",
+            "rwkernel/ndarray/_set.c",
+            "rwkernel/ndarray/_reinterpret.c",
+            "rwkernel/ndarray/_reshape.c",
             "rwkernel/networld/fs/_read.c",
             "rwkernel/string/_encode.c",
             "rwkernel/string/_cmp.c",
@@ -807,7 +807,7 @@ class DecoderGeometry:
         if self.context not in context_sizes or self.lanes not in (1, 2, 4, 8):
             raise ValueError("invalid context or request count")
         if self.lanes * self.layers * 2 * self.context * self.keys * 4 >= 2**32:
-            raise ValueError("attention cache exceeds the compactarray byte limit")
+            raise ValueError("attention cache exceeds the ndarray byte limit")
 
     def per_request(self, kind, *axes):
         dimensions = ((self.lanes,) if self.lanes > 1 else ()) + axes

@@ -26,7 +26,7 @@ CPU 直接运行这份前向函数。[TileLang 工具](rwkernel/tool/tilelang_fo
 | 2 | [KVLang](https://github.com/array2d/kvlang) | 定义语法、读写权限、参数轴和执行栈。layout 登记源码与签名，v9 融合可证明等价的 CPU 计算，[`rwkernelcuda`](https://github.com/array2d/kvlang/blob/feat/676/tool/publish.c) 委托 nvcc 编译并发布 CUDA 读写码，runtimec3 解释普通函数并向目标架构发射读写码。 |
 | 3 | DeepX | 定义张量的数学含义、共享层、模型、权重加载、会话、采样、梯度和优化算法。 |
 
-同一个张量在 KVSpace 中由键标识。[kvlangxvalue](https://github.com/array2d/kvlangxvalue) 规定值的二进制布局。KVLang 用 `compactarray` 表达稠密数组，`langtype` 记录形状和元素类型。DeepX 决定这组数值在一次计算中充当权重、激活值还是梯度。
+同一个张量在 KVSpace 中由键标识。[kvlangxvalue](https://github.com/array2d/kvlangxvalue) 规定值的二进制布局。KVLang 用 `ndarray` 表达稠密数组，`langtype` 记录形状和元素类型。DeepX 决定这组数值在一次计算中充当权重、激活值还是梯度。
 
 KVLang 保存虚拟线程的栈与指令位置。DeepX 保存会话历史、注意力缓存和采样进度。训练还需要将模型权重、优化器状态、随机状态和数据进度恢复到同一个训练步。导数规则由 DeepX 定义，反向程序和前向程序共用 KVLang 执行机制。
 

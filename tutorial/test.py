@@ -41,8 +41,8 @@ def prepare(store):
         invalid.write_bytes(tensor.read_bytes().replace(b"\n", b" on gpu/nvidia\n", 1))
         rejected = subprocess.run([command, "rwkernel", store, "clang", invalid], capture_output=True)
         assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"unsupported c" in rejected.stderr, rejected
-    kernels = ("_copy", "_println", "compactarray/_at", "compactarray/_set", "compactarray/_fill",
-               "compactarray/_copy", "compactarray/_numel", "compactarray/_shape", "compactarray/_reinterpret", "compactarray/_reshape",
+    kernels = ("_copy", "_println", "ndarray/_at", "ndarray/_set", "ndarray/_fill",
+               "ndarray/_copy", "ndarray/_numel", "ndarray/_shape", "ndarray/_reinterpret", "ndarray/_reshape",
                "networld/fs/_read", "string/_encode", "string/_cmp", "struct/_new")
     subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
                     tensor], check=True)
@@ -248,7 +248,7 @@ def effect(*float64 #x) -> (*float64 #output) {
         run(store, "inspect", ("name",), ("program/",))
         rows, = struct.unpack("<q", data.get("program/rows"))
         calls = [data.get(f"program/names/@[2]int64:{row},0").decode("utf-32le") for row in range(1, rows + 1)]
-        assert calls.count("deepx/linear_backward") == 2 and "compactarray/_copy" not in calls, calls
+        assert calls.count("deepx/linear_backward") == 2 and "ndarray/_copy" not in calls, calls
         definition = inference.Definition(handle, test.space, "/lib/effect/")
         body = definition.get(".src")
         definition.put(".src", body.replace(b"_println(*x)", b"*x + *x -> sum:float64"))
@@ -607,8 +607,8 @@ def check_widths(gpu):
     for width in (1, 3, 7, 16):
         with tempfile.TemporaryDirectory() as directory:
             store = f"shm://{directory}/library"
-            kernels = ("_copy", "struct/_new", "compactarray/_at", "compactarray/_set", "compactarray/_numel", "compactarray/_shape",
-                       "compactarray/_copy", "compactarray/_fill", "string/_encode", "string/_cmp", "cuda/_h2d", "cuda/_d2h")
+            kernels = ("_copy", "struct/_new", "ndarray/_at", "ndarray/_set", "ndarray/_numel", "ndarray/_shape",
+                       "ndarray/_copy", "ndarray/_fill", "string/_encode", "string/_cmp", "cuda/_h2d", "cuda/_d2h")
             subprocess.run([tools / "kvlanglayout", "rwkernel", store, "clang",
                             *(kvlang / "rwkernel" / (name + ".c") for name in kernels)], check=True)
             sources.add(verify_width(store, width, gpu))

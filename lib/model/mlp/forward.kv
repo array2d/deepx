@@ -3,6 +3,6 @@ lib deepx/model/mlp {
         deepx/linear(*input, (*weights)/hidden_weight, (*weights)/hidden_bias) -> hidden:[]float64
         deepx/relu() -> hidden
         deepx/linear(hidden, (*weights)/output_weight, (*weights)/output_bias) -> *output
-        if (!isnullptr(activation)) { compactarray/_copy(hidden) -> *activation }
+        if (!isnullptr(activation)) { ndarray/_copy(hidden) -> *activation }
     }
 }

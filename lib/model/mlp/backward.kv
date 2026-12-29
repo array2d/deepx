@@ -3,7 +3,7 @@ lib deepx/model/mlp {
         *deepx/model/mlp/Weights/ #weights, *[2]float64 #input, *[]float64 #activation, *float64 #derivative
     ) -> (*deepx/model/mlp/Weights/ #gradient) {
         *derivative -> (*gradient)/output_bias[0]
-        compactarray/_numel(*activation) -> width:int64
+        ndarray/_numel(*activation) -> width:int64
         row:int64 = 0
         while (row < width) {
             *derivative × (*activation)[row] -> (*gradient)/output_weight[0,row]
@@ -19,7 +19,7 @@ lib deepx/model/mlp {
     }
 
     def update(*deepx/model/mlp/Weights/ #gradient, *float64 #rate) -> (inplace *deepx/model/mlp/Weights/ #weights) {
-        compactarray/_numel((*weights)/hidden_bias) -> width:int64
+        ndarray/_numel((*weights)/hidden_bias) -> width:int64
         row:int64 = 0
         while (row < width) {
             column:int64 = 0

@@ -17,7 +17,7 @@ lib deepx/train/differentiation {
     }
 
     def parameter(*map #function, *int64 #column) -> (*[]char/utf32 #kind, *int64 #flags) {
-        compactarray/_fill(0,*column) -> position:[2]int64
+        ndarray/_fill(0,*column) -> position:[2]int64
         (*function)/types/{position} -> type:[]char/utf32
         (*function)/flags/{position} -> *flags
         if (string/_find(type,"/lib/") == 0) {
@@ -32,11 +32,11 @@ lib deepx/train/differentiation {
         "" -> (*program)/derivatives/{key}
         if (string/_cmp(*kind,"[]float64") == 0 || string/_cmp(*kind,"[+]float64") == 0) {
             "deepx/zeros_like(" + *argument + ")" -> (*program)/zeros/{key}
-        } else { "compactarray/_fill(0.0)" -> (*program)/zeros/{key} }
+        } else { "ndarray/_fill(0.0)" -> (*program)/zeros/{key} }
     }
 
     def operand(*map #function, *int64 #row, *int64 #column) -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #value, *[]char/utf32 #symbol) {
-        compactarray/_fill(*row,*column) -> position:[2]int64
+        ndarray/_fill(*row,*column) -> position:[2]int64
         (*function)/names/{position} -> slot:[]char/utf32
         (*function)/types/{position} -> kind:[]char/utf32
         if (string/_len(slot) == 0) {
@@ -114,10 +114,10 @@ lib deepx/train/differentiation {
     }
 
     def next(*map #function, *int64 #row) -> (*int64 #target) {
-        compactarray/_fill(*row,0) -> address:[2]int64
+        ndarray/_fill(*row,0) -> address:[2]int64
         (*function)/names/{address} -> operation:[]char/utf32
         if (string/_cmp(operation,"_goto") == 0) {
-            compactarray/_fill(*row,-1) -> jump:[2]int64
+            ndarray/_fill(*row,-1) -> jump:[2]int64
             (*function)/integers/{jump} -> *target
             return
         }
@@ -125,8 +125,8 @@ lib deepx/train/differentiation {
             *row -> *target
             return
         }
-        compactarray/_fill(*row,-1) -> parameter:[2]int64
-        compactarray/_fill(*row,1) -> test:[2]int64
+        ndarray/_fill(*row,-1) -> parameter:[2]int64
+        ndarray/_fill(*row,1) -> test:[2]int64
         (*function)/names/{parameter} -> argument:[]char/utf32
         (*function)/names/{test} -> expected:[]char/utf32
         if (string/_cmp(argument,"[0,2]") != 0) {
@@ -135,22 +135,22 @@ lib deepx/train/differentiation {
         }
         branch:int64 = *row + 1
         column:int64 = -2
-        compactarray/_fill(branch,0) -> address
-        compactarray/_fill(branch,-1) -> condition:[2]int64
+        ndarray/_fill(branch,0) -> address
+        ndarray/_fill(branch,-1) -> condition:[2]int64
         (*function)/names/{address} -> instruction:[]char/utf32
         (*function)/names/{condition} -> actual:[]char/utf32
         if (string/_cmp(instruction,"_not") == 0 && string/_cmp(expected,actual) == 0) {
-            compactarray/_fill(branch,1) -> test
+            ndarray/_fill(branch,1) -> test
             (*function)/names/{test} -> expected
             branch = branch + 1
             column = -3
-            compactarray/_fill(branch,0) -> address
-            compactarray/_fill(branch,-1) -> condition
+            ndarray/_fill(branch,0) -> address
+            ndarray/_fill(branch,-1) -> condition
             (*function)/names/{address} -> instruction
             (*function)/names/{condition} -> actual
         }
         if (string/_cmp(instruction,"_branch") == 0 && string/_cmp(expected,actual) == 0) {
-            compactarray/_fill(branch,column) -> selected:[2]int64
+            ndarray/_fill(branch,column) -> selected:[2]int64
             (*function)/integers/{selected} -> *target
         } else { *row -> *target }
     }
@@ -176,7 +176,7 @@ lib deepx/train/differentiation {
         column:int64 = 2
         positions:[]char/utf32 = ""
         while (column <= count) {
-            compactarray/_fill(*row,-column) -> position:[2]int64
+            ndarray/_fill(*row,-column) -> position:[2]int64
             (*function)/names/{position} -> index:[]char/utf32
             if (column > 2) { positions = positions + ", " }
             if (string/_len(index) == 0) {
@@ -200,7 +200,7 @@ lib deepx/train/differentiation {
         if (string/_find(previous,"scatter") != 0) {
             result = "scatter" + *number
             (*program)/zeros/{key} -> source:[]char/utf32
-            if (string/_len(previous) > 0) { source = "compactarray/_copy(" + previous + ")" }
+            if (string/_len(previous) > 0) { source = "ndarray/_copy(" + previous + ")" }
             (*program)/types/{key} -> kind:[]char/utf32
             (*program)/reverse = (*program)/reverse + "    " + source + " -> " + result + ":" + kind + "\n"
             result -> (*program)/derivatives/{key}
@@ -210,7 +210,7 @@ lib deepx/train/differentiation {
     }
 
     def transform(*map #function, *int64 #row) -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #failure) {
-        compactarray/_fill(*row,0) -> address:[2]int64
+        ndarray/_fill(*row,0) -> address:[2]int64
         (*function)/names/{address} -> instruction:[]char/utf32
         if (string/_cmp(instruction,"_return") == 0) {
             deepx/train/differentiation/finish() -> *program/, *failure
@@ -235,7 +235,7 @@ lib deepx/train/differentiation {
         negative:bool = string/_cmp(instruction,"_neg") == 0
         copy:bool = string/_cmp(instruction,"_copy") == 0
         pair:bool = string/_len(symbol) > 0
-        element:bool = string/_cmp(instruction,"compactarray/_at") == 0
+        element:bool = string/_cmp(instruction,"ndarray/_at") == 0
         if (!(pair || linear || rectify || negative || copy || element)) {
             (*function)/lines/{*row} -> line:int64
             (*function)/columns/{*row} -> column:int64
@@ -243,7 +243,7 @@ lib deepx/train/differentiation {
             return
         }
 
-        compactarray/_fill(*row,1) -> written:[2]int64
+        ndarray/_fill(*row,1) -> written:[2]int64
         (*function)/names/{written} -> output:[]char/utf32
         (*function)/types/{written} -> kind:[]char/utf32
         if (!(linear || rectify) && string/_cmp(kind,"float64") != 0) {
@@ -252,7 +252,7 @@ lib deepx/train/differentiation {
         }
         indices:[]char/utf32 = ""
         if (element) {
-            compactarray/_fill(*row,-1) -> source:[2]int64
+            ndarray/_fill(*row,-1) -> source:[2]int64
             (*function)/types/{source} -> array_type:[]char/utf32
             (*function)/names/{source} -> array_name:[]char/utf32
             deepx/train/differentiation/indices(*function/,*row) -> indices
@@ -338,12 +338,12 @@ lib deepx/train/differentiation {
         if (pair) { declaration = declaration + left + " " + symbol + " " + right }
         if (negative) { declaration = declaration + "-" + left }
         if (copy) { declaration = declaration + left }
-        if (element) { declaration = declaration + "compactarray/_at(" + left + ", " + indices + ")" }
+        if (element) { declaration = declaration + "ndarray/_at(" + left + ", " + indices + ")" }
         if (linear) { declaration = "    deepx/linear(" + left + ", " + right + ", " + bias + ") -> " + destination + ":[]float64" }
         if (rectify) {
             declaration = "    deepx/relu() -> " + storage
             if (string/_cmp(storage,left) != 0) {
-                declaration = "    compactarray/_copy(" + left + ") -> " + storage + ":[]float64\n" + declaration
+                declaration = "    ndarray/_copy(" + left + ") -> " + storage + ":[]float64\n" + declaration
             }
         }
         (*program)/declarations = declaration + "\n" + (*program)/declarations
@@ -364,7 +364,7 @@ lib deepx/train/differentiation {
                 if (string/_len(expression) == 0) { expression = "0.0" }
             } else if (string/_len(expression) == 0) {
                 (*program)/zeros/{key} -> expression
-            } else { expression = "compactarray/_copy(" + expression + ")" }
+            } else { expression = "ndarray/_copy(" + expression + ")" }
             text = text + "    " + expression + " -> " + target + "\n"
         }
         text -> *body
