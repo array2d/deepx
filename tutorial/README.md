@@ -29,7 +29,7 @@ kernels=../kvlang/rwkernel
   "$kernels"/{_copy,_println,compactarray/{_at,_set,_fill,_copy,_numel}}.c
 for source in lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward,03-train}.kv
 do
-  "$tools/kvlanglayout" "$source" "$space"
+  "$tools/kvlanglayout" "$source" "$space" >/dev/null
 done
 "$tools/kvlang" run "$space" /lib/tutorial/forward
 "$tools/kvlang" run "$space" /lib/tutorial/backward
@@ -100,12 +100,18 @@ python3 -B rwkernel/tool/tilelang_forward.py --publish "$directory/mlp"
 
 [测试](test.py)覆盖 4 个隐藏单元的 16 种开关组合，逐个用中心差分检查 17 个参数，再核对原键更新。ReLU 在零点不可导，另用四个输入都为零的例子验证约定。此时只有输出偏置的梯度非零。
 
-默认只运行 CPU。加 `--v9` 会检查编译产物和整条损失曲线，需要按 KVLang 构建说明另行构建 `v9`。加 `--cuda` 需要第四课的环境、NumPy 和 PyTorch，会验证跨进程恢复和 260 组前向结果。
+默认用 CPU 解释执行，训练本身只调用 KVLang。测试可叠加以下选项。
+
+- `--cuda` 需要第四课的环境、NumPy 和 PyTorch，验证跨进程恢复和 260 组前向结果。
+- `--layouts` 需要构建 `rwkernelcuda`，检查[语言模型布局](05-inference.md#先检查布局)，无需显卡和权重。
+- `--pytorch` 用 PyTorch 的 CPU 自动求导独立计算 65 组参考结果，逐项核对预测、损失、1,105 个参数梯度及更新。参考梯度只用于比较。
+- `--v9` 需要另行构建 `v9`，检查编译产物、复跑前三课并对比整条损失曲线。
 
 ```bash
 python3 -B tutorial/test.py
 python3 -B tutorial/test.py --v9
-python3 -B tutorial/test.py --v9 --cuda
+python3 -B tutorial/test.py --v9 --pytorch
+python3 -B tutorial/test.py --v9 --pytorch --cuda --layouts
 ```
 
 下一课查看[语言模型的权重、会话和历史复用](05-inference.md)。

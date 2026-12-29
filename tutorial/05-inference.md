@@ -13,9 +13,12 @@
 ```bash
 make -C ../kvlang rwkernelcuda KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECTORIES="$PWD/lib"
 python3 -B rwkernel/tool/tilelang_forward.py --model qwen3 --layout-only
+python3 -B tutorial/test.py --layouts
 ```
 
-`qwen3` 在这里选择内置的示例形状。要检查本地权重，改用实际的目录路径。本课使用的目录包含匹配的 `config.json`、`tokenizer.json`、生成配置和一个以 `Q8_0.gguf` 结尾的权重文件。
+`qwen3` 在这里选择内置的示例形状。`--layouts` 会在前三课的验收后检查所有满足数组大小限制的配置，并回读 KVSpace 中 `generate` 的 `.src`。连续批处理用 `lane_count` 表示并行请求数。单路推理用 `verification_rows` 表示一次验证的词元数，默认 4，启用 DFlash2 时为 8。
+
+要检查本地模型配置，改用实际的目录路径。本课使用的目录包含匹配的 `config.json`、`tokenizer.json`、生成配置和一个以 `Q8_0.gguf` 结尾的权重文件。
 
 ## 发布与持有显存
 
