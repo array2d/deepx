@@ -1,0 +1,23 @@
+lib deepx/model/qwen3 {
+    def Weights/ {
+        embedding:[151936,32,34]uint8
+        scales:[57,1024]float32
+        projection:[28,4096,32,34]uint8
+        headscales:[28,2,128]float32
+        attention:[28,1024,64,34]uint8
+        gate:[28,3072,32,34]uint8
+        expansion:[28,3072,32,34]uint8
+        contraction:[28,1024,96,34]uint8
+    }
+
+    def upload(*deepx/model/qwen3/Weights/ #source) -> (*deepx/model/qwen3/Weights/ #weights) {
+        cuda/_h2d((*source)/embedding) -> (*weights)/embedding
+        cuda/_h2d((*source)/scales) -> (*weights)/scales
+        cuda/_h2d((*source)/projection) -> (*weights)/projection
+        cuda/_h2d((*source)/headscales) -> (*weights)/headscales
+        cuda/_h2d((*source)/attention) -> (*weights)/attention
+        cuda/_h2d((*source)/gate) -> (*weights)/gate
+        cuda/_h2d((*source)/expansion) -> (*weights)/expansion
+        cuda/_h2d((*source)/contraction) -> (*weights)/contraction
+    }
+}

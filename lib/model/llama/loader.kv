@@ -1,0 +1,23 @@
+lib deepx/model/llama {
+    def Weights/ {
+        embedding:[128256,128,34]uint8
+        scales:[65,4096]float32
+        projection:[32,6144,128,34]uint8
+        attention:[32,4096,128,34]uint8
+        contraction:[32,4096,448,34]uint8
+        gate:[32,14336,128,34]uint8
+        expansion:[32,14336,128,34]uint8
+        classifier:[128256,128,34]uint8
+    }
+
+    def upload(*deepx/model/llama/Weights/ #source) -> (*deepx/model/llama/Weights/ #weights) {
+        cuda/_h2d((*source)/embedding) -> (*weights)/embedding
+        cuda/_h2d((*source)/scales) -> (*weights)/scales
+        cuda/_h2d((*source)/projection) -> (*weights)/projection
+        cuda/_h2d((*source)/attention) -> (*weights)/attention
+        cuda/_h2d((*source)/contraction) -> (*weights)/contraction
+        cuda/_h2d((*source)/gate) -> (*weights)/gate
+        cuda/_h2d((*source)/expansion) -> (*weights)/expansion
+        cuda/_h2d((*source)/classifier) -> (*weights)/classifier
+    }
+}

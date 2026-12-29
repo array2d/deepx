@@ -1,0 +1,29 @@
+lib deepx/model/dflash2 {
+    def Weights/ {
+        fusion:[4096,20480]uint16
+        scales:[12,4096]uint16
+        projection:[5,6144,4096]uint16
+        headscales:[5,2,128]uint16
+        attention:[5,4096,4096]uint16
+        expansion:[5,2,12288,4096]uint16
+        contraction:[5,4096,12288]uint16
+        coefficients:[5,2,1024,4096]uint16
+        shifts:[5,2,2,2,4096]uint16
+        selection:[256,4096]uint16
+        transitions:[2,151936,256]uint16
+    }
+
+    def upload(*deepx/model/dflash2/Weights/ #source) -> (*deepx/model/dflash2/Weights/ #weights) {
+        cuda/_h2d((*source)/fusion) -> (*weights)/fusion
+        cuda/_h2d((*source)/scales) -> (*weights)/scales
+        cuda/_h2d((*source)/projection) -> (*weights)/projection
+        cuda/_h2d((*source)/headscales) -> (*weights)/headscales
+        cuda/_h2d((*source)/attention) -> (*weights)/attention
+        cuda/_h2d((*source)/expansion) -> (*weights)/expansion
+        cuda/_h2d((*source)/contraction) -> (*weights)/contraction
+        cuda/_h2d((*source)/coefficients) -> (*weights)/coefficients
+        cuda/_h2d((*source)/shifts) -> (*weights)/shifts
+        cuda/_h2d((*source)/selection) -> (*weights)/selection
+        cuda/_h2d((*source)/transitions) -> (*weights)/transitions
+    }
+}

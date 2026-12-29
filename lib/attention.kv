@@ -1,0 +1,16 @@
+lib deepx {
+    def attention/ {
+        projected:[32,.]float32
+        query:[32,.,.]float32
+        context:[32,.]float32
+    }
+
+    def attend(
+        *deepx/model/Weights/ #weights, *int64 #layer, *int64 #position, *int64 #rows
+    ) -> (inplace *[.,2,.,.,.]float32 #cache, inplace *deepx/transformer/ #state) {
+        deepx/_attention_norm((*weights)/scales, *layer, *rows, (*state)/hidden) -> (*state)/normalized
+        deepx/model/project(*weights/, *layer, *position, *rows) -> *cache, *state/
+        deepx/_attention((*state)/attention/query, *cache, *layer, *position, *rows) -> (*state)/attention/context
+        deepx/_attention_residual((*weights)/attention, *layer, *rows, (*state)/attention/context, (*state)/hidden) -> (*state)/residual
+    }
+}
