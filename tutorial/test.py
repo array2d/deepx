@@ -1,12 +1,11 @@
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import ctypes
 from dataclasses import replace
 from itertools import product
 import json
 from math import isclose
 from pathlib import Path
-import sqlite3
 import struct
 import subprocess
 import sys
@@ -234,6 +233,18 @@ def check_lessons(store, pytorch):
     return losses
 
 
+@contextmanager
+def measure_storage(store):
+    with tempfile.TemporaryFile(mode="w+") as report:
+        statistics = {}
+        with test.holder(store, report):
+            yield statistics
+        report.seek(0)
+        statistics.update(item.split("=") for item in report.read().split()[2:])
+    assert statistics["allocations"] == statistics["released"], statistics
+    assert int(statistics["peak_capacity_bytes"]) >= int(statistics["peak_tensor_bytes"]), statistics
+
+
 def measure_forward(store, data, profiler, directory):
     inputs = data.get("sample/input") + b"".join(data.get("loaded/" + field) for field in fields)
     bindings = []
@@ -249,21 +260,15 @@ def measure_forward(store, data, profiler, directory):
         trace = directory / entry
         command = [profiler, "--export-profile", trace, tools / "kvlang", "run", store, "/lib/" + entry,
                    *bindings, "--write=/test/" + entry]
-        with tempfile.TemporaryFile(mode="w+") as report:
-            with test.holder(store, report):
-                subprocess.run(command, check=True, timeout=60)
-            report.seek(0)
-            statistics = dict(item.split("=") for item in report.read().split()[2:])
+        with measure_storage(store) as statistics:
+            subprocess.run(command, check=True, timeout=60)
         assert struct.unpack("<d", data.get(entry)) == (10.5,)
-        transfers, activities = inference.device_activities(trace)
+        transfers, activities, durations = inference.device_activities(trace)
         assert sorted(transfers) == sorted([(1, 16), (1, 64), (1, 32), (1, 32), (1, 8), (2, 8)]), transfers
         assert activities == dict.fromkeys(operations, 1), activities
-        assert int(statistics["allocations"]) == int(statistics["released"]) == 5 + len(operations), statistics
+        assert int(statistics["allocations"]) == 5 + len(operations), statistics
         assert int(statistics["peak_tensor_bytes"]) == 160 + 32 * (len(operations) - 1), statistics
-        assert int(statistics["peak_capacity_bytes"]) >= int(statistics["peak_tensor_bytes"]), statistics
-        with closing(sqlite3.connect(trace)) as profile:
-            duration = profile.execute("SELECT sum(end-start) FROM CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL").fetchone()[0]
-        print(f"PASS {entry}, {activities}, 152 bytes uploaded, 8 bytes downloaded, {duration} ns, {statistics}")
+        print(f"PASS {entry}, {activities}, 152 bytes uploaded, 8 bytes downloaded, {sum(durations.values())} ns, {statistics}")
 
 
 def check_cuda(profiler):
@@ -286,6 +291,53 @@ def check_cuda(profiler):
             if profiler:
                 measure_forward(store, data, profiler, Path(directory))
             print("PASS Safetensors to CUDA, prediction 10.5", flush=True)
+
+
+def measure_feedforward(directory, profiler, compile_cpu):
+    from statistics import median
+    from time import perf_counter
+    from tokenizers import Tokenizer
+
+    inference.runtime_engine()
+    geometry = inference.geometry_for(directory)
+    prompt = Tokenizer.from_file(str(directory / "tokenizer.json")).encode(
+        "The capital of France is", add_special_tokens=False
+    ).ids
+    def duration(library):
+        samples = []
+        for _ in range(4):
+            repeated, cached, elapsed = inference.generate(library, prefix, prompt, 8, reuse=False)
+            assert not cached and repeated.tolist() == tokens.tolist()
+            samples.append(elapsed)
+        return median(samples[1:]) * 1000
+
+    with tempfile.TemporaryDirectory() as workspace:
+        store = f"shm://{workspace}/library"
+        with connection(store) as handle:
+            library = inference.DecoderLibrary(store, handle, geometry)
+            started = perf_counter()
+            inference.place_model(library, layout_only=False, report=subprocess.DEVNULL)
+            if compile_cpu:
+                subprocess.run([tools / "v9", "compile", store, "/lib/deepx/", "--rwfunc-only"],
+                               stdout=subprocess.DEVNULL, check=True)
+            compiled = perf_counter()
+            with measure_storage(store) as statistics:
+                weights = inference.prepare_weights(library, directory, None)
+                loaded = perf_counter()
+                prefix = "/measure/"
+                allocation = inference.initialize_session(library, prefix)
+                tokens, cached, _ = inference.generate(library, prefix, prompt, 8, reuse=False, profiler=profiler)
+                assert not cached
+                standalone = duration(library)
+                with test.execution_channel(store) as submit:
+                    resident = duration(replace(library, submit=submit))
+                inference.drop_session(handle, prefix, allocation)
+                inference.release_weights(library, weights)
+    layout = "Q8_0" if geometry.quantized else "float16/e8m7"
+    print(f"PASS {geometry.family} {geometry.hidden} x {geometry.intermediate}, {layout}, "
+          f"compile and publish {compiled - started:.3f} s, load {loaded - compiled:.3f} s, "
+          f"standalone median {standalone:.3f} ms, resident median {resident:.3f} ms, {statistics}", flush=True)
+    inference.verify_cpu_tokens(directory, geometry, {"measure": dict(prompt=prompt, generated=tokens)})
 
 
 def check_inference_layout(geometry):
@@ -329,7 +381,12 @@ def main():
     parser.add_argument("--nvprof", type=Path)
     parser.add_argument("--pytorch", action="store_true")
     parser.add_argument("--layouts", action="store_true")
+    parser.add_argument("--feedforward", type=Path)
     options = parser.parse_args()
+    if options.feedforward:
+        if not options.nvprof:
+            parser.error("--feedforward requires --nvprof")
+        return measure_feedforward(options.feedforward.resolve(), options.nvprof, options.v9)
     if options.cuda or options.nvprof:
         check_cuda(options.nvprof)
     with tempfile.TemporaryDirectory() as directory:

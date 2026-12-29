@@ -53,3 +53,17 @@ model=(python3 -B rwkernel/tool/tilelang_forward.py --model "$weights" --store "
 当释放会话返回 `released`、卸载权重返回 `{"weights": 0}` 后，在终端一按 Ctrl+C 停止持有进程。再次启动持有进程需要重新装入显存权重。
 
 当前[实验工具](../rwkernel/tool/tilelang_forward.py)仍负责匹配模型形状、组织权重、分词和发起会话请求。计算的执行栈在 KVSpace 中，GPU 读写码由 `rwkernelcuda` 发布，runtimec3 调用 `cudaLaunchKernel`。
+
+## 对照共享前馈层
+
+在支持 `nvprof` 的显卡上运行。测试需要本地权重、CPU 版模型对照所需的 PyTorch 和 Transformers，以及前文的编译环境。每次传入一个模型目录。
+
+```bash
+python3 -B tutorial/test.py --feedforward "$weights" --nvprof /usr/local/cuda-12.6/bin/nvprof --v9
+```
+
+测试用 `The capital of France is` 生成最多 8 个词元，关闭历史复用，逐项对照 CPU 的贪心选择。Qwen2.5-0.5B 的两份上投影矩阵共用一个键，Qwen3-0.6B 的 Q8_0 权重分键保存。两者执行同一份 [feed_forward](../lib/feedforward.kv)。
+
+- `calls` 按前向次数和模型层数计算。`launches` 和设备耗时来自显卡活动记录，分别统计归一化、门控乘积和带残差的下投影。整次生成的启动数另列。
+- 中间张量字节数按有效行的 `normalized` 和 `product` 各写一次、读一次计算。它衡量层间数据量，不含分块填充、权重和缓存流量。持有进程单列全模型的张量峰值与分配容量峰值。
+- 编译发布、启动持有进程并装入权重分别计时。请求耗时从发起执行到返回，独立进程与常驻进程各预热一次，取随后三次的中位数，均关闭性能分析器。

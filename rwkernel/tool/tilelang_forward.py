@@ -3031,18 +3031,26 @@ def device_activities(trace):
 
     with closing(sqlite3.connect(trace)) as data:
         transfers = data.execute("SELECT copyKind, bytes FROM CUPTI_ACTIVITY_KIND_MEMCPY ORDER BY start").fetchall()
-        activities = dict(
-            data.execute(
-                "SELECT s.value, count(*) FROM CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL k "
-                "JOIN StringTable s ON k.name = s._id_ GROUP BY s.value"
-            )
-        )
+        records = data.execute(
+            "SELECT s.value, count(*), sum(k.end-k.start) FROM CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL k "
+            "JOIN StringTable s ON k.name = s._id_ GROUP BY s.value"
+        ).fetchall()
         assert data.execute("SELECT count(*) FROM CUPTI_ACTIVITY_KIND_MEMCPY2").fetchone() == (0,)
-    return transfers, activities
+    return transfers, {name: count for name, count, _ in records}, {name: elapsed for name, _, elapsed in records}
+
+
+def verify_feedforward(geometry, activities, durations, passes, rows):
+    calls = geometry.layers * passes
+    operators = ("_feedforward_norm", "_silu_product", "_feedforward_residual")
+    assert all(activities[name] == calls for name in operators), activities
+    elapsed = sum(durations[name] for name in operators)
+    intermediate = (geometry.hidden + geometry.intermediate) * rows * geometry.layers * 4
+    print(f"feed_forward calls {calls}, launches {sum(activities[name] for name in operators)}, "
+          f"logical intermediate read + write {2 * intermediate} bytes, device {elapsed / 1e6:.3f} ms")
 
 
 def verify_transfers(library, name, trace, reads, identifier):
-    transfers, activities = device_activities(trace)
+    transfers, activities, durations = device_activities(trace)
     upload, download = 1, 2
     if name == "upload":
         import numpy as np
@@ -3081,6 +3089,7 @@ def verify_transfers(library, name, trace, reads, identifier):
                 length = prompt_size // 8 - read_key(library.handle, prefix + "reused", "int64").item()
                 passes = (length + width - 1) // width + greedy - 1
                 assert activities["_embedding"] == activities["_remember"] == passes, (length, greedy, passes)
+                verify_feedforward(library.geometry, activities, durations, passes, length + greedy - 1)
         headers = activities["_prefix"] if lanes > 1 else 0
         assert transfers[0] == (upload, prompt_size)
         uploads = []
