@@ -37,7 +37,7 @@ lib deepx/model/mlp {
     def train(
         *[2]float64 #input, *float64 #target, *float64 #rate
     ) -> (inplace *deepx/model/mlp/Weights/ #weights, *float64 #loss) {
-        deepx/model/mlp/forward_cpu(*weights/, *input) -> prediction:[1]float64, activation:[4]float64
+        deepx/model/mlp/forward(*weights/, *input) -> prediction:[1]float64, activation:[]float64
         deepx/train/half_squared_error(prediction[0], *target) -> *loss, derivative:float64
         deepx/model/mlp/backward(*weights/, *input, activation, derivative) -> gradient/:deepx/model/mlp/Weights/
         deepx/model/mlp/update(gradient/, *rate) -> *weights/

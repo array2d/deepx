@@ -7,12 +7,14 @@ DeepX 用 KVLang 表达深度学习模型、训练与推理。读模型时，从
 [两层感知机](lib/model/mlp/forward.kv)把两个输入映射为四个隐藏单元，再产生一个输出。
 
 ```kv
-deepx/linear2x4(*input, (*weights)/hidden_weight, (*weights)/hidden_bias) -> hidden:[4]float64
-deepx/relu4(hidden) -> activated:[4]float64
-deepx/linear4x1(activated, (*weights)/output_weight, (*weights)/output_bias) -> *output
+deepx/linear(*input, (*weights)/hidden_weight, (*weights)/hidden_bias) -> hidden:[]float64
+deepx/relu() -> hidden
+deepx/linear(hidden, (*weights)/output_weight, (*weights)/output_bias) -> *output
 ```
 
 `weights/` 是一组键。`*input` 和 `*output` 指向调用方提供的原键。调用只绑定参数位，张量在主存与显存间的传输由程序显式发起。
+
+CPU 直接运行这份前向函数。[TileLang 工具](rwkernel/tool/tilelang_forward.py) 从 KVSpace 读取同一份已布局的函数，核对线性层、激活及可选输出的依赖，按权重形状生成 [CUDA 读写码](tutorial/README.md#04-cuda-前向)。省略激活时只写预测，绑定激活时在同一次发射中写出两者。当前规则只覆盖两输入、单输出的两层感知机。
 
 ## 职责边界
 

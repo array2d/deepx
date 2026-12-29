@@ -4,7 +4,7 @@ import ctypes
 from dataclasses import replace
 from itertools import product
 import json
-from math import isclose
+from math import isclose, prod
 from pathlib import Path
 import struct
 import subprocess
@@ -26,7 +26,7 @@ fields = ("hidden_weight", "hidden_bias", "output_weight", "output_bias")
 def run(store, function, reads=(), writes=()):
     command = [tools / "kvlang", "run", store, "/lib/" + function]
     command.extend("--read=/test/" + key for key in reads)
-    command.extend("--write=/test/" + key for key in writes)
+    command.extend("--write=_" if key == "_" else "--write=/test/" + key for key in writes)
     result = subprocess.run(command, text=True, capture_output=True)
     if result.returncode:
         raise RuntimeError(f"{function}\n{result.stderr}")
@@ -42,7 +42,7 @@ def prepare(store):
         rejected = subprocess.run([command, "rwkernel", store, "clang", invalid], capture_output=True)
         assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"on cpu" in rejected.stderr, rejected
     kernels = ("_copy", "_println", "compactarray/_at", "compactarray/_set", "compactarray/_fill",
-               "compactarray/_copy", "compactarray/_numel", "compactarray/_reinterpret", "compactarray/_reshape",
+               "compactarray/_copy", "compactarray/_numel", "compactarray/_shape", "compactarray/_reinterpret", "compactarray/_reshape",
                "networld/fs/_read", "string/_encode", "string/_cmp")
     subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
                     tensor], check=True)
@@ -93,7 +93,7 @@ def check_loader(store, data):
     load_sample(store, data)
     for field in fields:
         assert data.get("loaded/" + field) == data.get("sample/weights/" + field)
-    run(store, model + "/forward_cpu", ("loaded/", "sample/input"), ("prediction", "activation"))
+    run(store, model + "/forward", ("loaded/", "sample/input"), ("prediction", "activation"))
     assert struct.unpack("<d", data.get("prediction")) == (10.5,)
     for settings in (dict(shape=(2, 4)), dict(element="I64")):
         try:
@@ -149,7 +149,7 @@ def check_gradients(store, data, pytorch):
 
     def step():
         inputs = ("sample/weights/", "sample/input")
-        run(store, model + "/forward_cpu", inputs, ("prediction", "activation"))
+        run(store, model + "/forward", inputs, ("prediction", "activation"))
         data.put("value", data.get("prediction"), "float64")
         run(store, "deepx/train/half_squared_error", ("value", "sample/target"), ("loss", "derivative"))
         run(store, model + "/backward", (*inputs, "activation", "derivative"), ("gradient/",))
@@ -221,6 +221,65 @@ def check_resume(store, data, expected):
     print("PASS interrupted after a partial parameter update, eight identical losses and weight snapshots", flush=True)
 
 
+def check_plan(store):
+    interface = ctypes.CDLL(str(kvlang / f"lib/libkvlanglayout.{test.extension}"))
+    rows, dependencies = inference.forward_table(store.encode(), interface)
+    assert inference.tilelang_plan(rows) == (4, fields)
+    first, rectify, projection, save = inference.tilelang_path(rows, True)
+    for operation, column, change, reason in (
+        (projection, -1, dict(name=first[-1].name), "dependencies"),
+        (save, -1, dict(name=first[-1].name), "dependencies"),
+        (first, -2, dict(kind="[2,4]float64"), "shape"),
+        (rectify, 1, dict(kind="[5]float64"), "shape"),
+        (save, 1, dict(kind="[1]float64"), "shape"),
+        (rectify, 0, dict(name="unknown/_operation"), "unsupported"),
+        (rows[0], 2, dict(bits=4), "parameters"),
+    ):
+        original = operation[column]
+        operation[column] = replace(original, **change)
+        try:
+            inference.tilelang_plan(rows)
+        except ValueError as error:
+            assert reason in str(error), error
+        else:
+            raise AssertionError(change)
+        finally:
+            operation[column] = original
+    projection[-4] = first[-3]
+    try:
+        inference.tilelang_plan(rows)
+    except ValueError as error:
+        assert "arity" in str(error), error
+    else:
+        raise AssertionError("extra operand")
+    linear = project / "lib/linear.kv"
+    changed = linear.read_text().replace("<= 0.0", "<= 1.0")
+    subprocess.run([tools / "kvlanglayout", "/dev/stdin", store], input=changed, text=True, check=True)
+    try:
+        inference.forward_table(store.encode(), interface)
+    except ValueError as error:
+        assert "deepx/relu" in str(error), error
+    else:
+        raise AssertionError("modified ReLU")
+    subprocess.run([tools / "kvlanglayout", linear, store], check=True, stdout=subprocess.DEVNULL)
+    print("PASS TileLang checks dependencies, shape, arity, primitive definitions and parameter flags", flush=True)
+
+
+def check_shapes(store, data):
+    keys = ("sample/input", "matrix", "sample/weights/hidden_bias")
+    data.put("matrix", data.get("sample/weights/hidden_weight"), "[4,2]float64")
+    run(store, "deepx/linear", keys, ("layer",))
+    for shape in ((2, 4), (8,), (4, 2, 1), (8, 2)):
+        data.put("matrix", bytes(8 * prod(shape)), inference.array_type(shape))
+        try:
+            run(store, "deepx/linear", keys, ("layer",))
+        except RuntimeError as error:
+            assert "deepx/linear" in str(error) and "[missing-write]" in str(error), error
+        else:
+            raise AssertionError(shape)
+    print("PASS linear rejects invalid rank, transposed dimensions and surplus rows", flush=True)
+
+
 def check_lessons(store, pytorch):
     assert run(store, "tutorial/forward") == [[10.5]]
     assert run(store, "tutorial/backward") == [
@@ -236,6 +295,7 @@ def check_lessons(store, pytorch):
         test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
         data = inference.Definition(handle, test.space, "/test/")
         check_loader(store, data)
+        check_shapes(store, data)
         check_gradients(store, data, pytorch)
         data.put("rate", struct.pack("<d", 0.005), "float64")
         check_resume(store, data, losses)
@@ -266,19 +326,102 @@ def measure_forward(store, data, profiler, directory):
         ("evaluate", ("_linear2x4", "_relu4", "_linear4x1")),
         ("evaluate_partial", ("_linear_relu2x4", "_linear4x1")),
         ("evaluate_entire", ("_linear_relu_linear2x4x1",)),
+        ("evaluate_saved", ("_linear_relu_linear2x4x1_save",)),
     ):
         trace = directory / entry
         command = [profiler, "--export-profile", trace, tools / "kvlang", "run", store, "/lib/" + entry,
                    *bindings, "--write=/test/" + entry]
+        saved = entry == "evaluate_saved"
+        if saved:
+            command.extend(f"--write=/test/unit{index}" for index in range(4))
         with measure_storage(store) as statistics:
             subprocess.run(command, check=True, timeout=60)
         assert struct.unpack("<d", data.get(entry)) == (10.5,)
         transfers, activities, durations = inference.device_activities(trace)
-        assert sorted(transfers) == sorted([(1, 16), (1, 64), (1, 32), (1, 32), (1, 8), (2, 8)]), transfers
+        expected = [(1, 16), (1, 64), (1, 32), (1, 32), (1, 8), (2, 8)]
+        if saved:
+            expected.append((2, 32))
+            assert struct.unpack("<4d", b"".join(data.get(f"unit{index}") for index in range(4))) == (1, 0, 0, 3)
+        assert sorted(transfers) == sorted(expected), transfers
         assert activities == dict.fromkeys(operations, 1), activities
-        assert int(statistics["allocations"]) == 5 + len(operations), statistics
-        assert int(statistics["peak_tensor_bytes"]) == 160 + 32 * (len(operations) - 1), statistics
-        print(f"PASS {entry}, {activities}, 152 bytes uploaded, 8 bytes downloaded, {sum(durations.values())} ns, {statistics}")
+        tensors = 5 + len(operations) + saved
+        assert int(statistics["allocations"]) == tensors, statistics
+        assert int(statistics["peak_tensor_bytes"]) == 160 + 32 * (tensors - 6), statistics
+        print(f"PASS {entry}, {activities}, 152 bytes uploaded, {40 if saved else 8} bytes downloaded, "
+              f"{sum(durations.values())} ns, {statistics}")
+
+
+def verify_width(store, width, gpu):
+    shapes = inference.layer_shapes(width)
+    weights = "\n".join(f"        {name}:{inference.array_type(shape)}" for name, shape in zip(fields, shapes[1:]))
+    command = tools / "kvlanglayout"
+
+    def layout(source):
+        subprocess.run([command, "/dev/stdin", store], input=source, text=True, check=True, stdout=subprocess.DEVNULL)
+
+    layout(f"lib {model} {{\n    def Weights/ {{\n{weights}\n    }}\n}}")
+    for source in ("lib/linear.kv", "lib/model/mlp/forward.kv"):
+        subprocess.run([command, project / source, store], check=True, stdout=subprocess.DEVNULL)
+    interface = ctypes.CDLL(str(kvlang / f"lib/libkvlanglayout.{test.extension}"))
+    plan = inference.plan_forward(store.encode(), interface, False)
+    assert len(plan.implementations) == 2 and plan.implementations[-1][3] == ((1,), (width,))
+    with connection(store) as handle:
+        definition = test.Definition(handle, model + "/forward")
+        source = definition.read(b".src")
+        test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
+        data = inference.Definition(handle, test.space, "/test/")
+        data.put("weights/", b"", "/lib/" + model + "/Weights/")
+        values = ([1.0, -2.0], [1, 1] * width, range(width), [2] * width, [0.5])
+        for name, shape, numbers in zip(("input", *("weights/" + key for key in fields)), shapes, values):
+            data.put(name, struct.pack(f"<{len(numbers)}d", *numbers), inference.array_type(shape))
+        activation = tuple(max(0, index - 1) for index in range(width))
+        inputs = ("weights/", "input")
+        outputs = ("output", "activation")
+
+        run(store, model + "/forward", inputs, outputs)
+        assert struct.unpack(f"<{width}d", data.get("activation")) == activation
+        assert struct.unpack("<d", data.get("output")) == (0.5 + 2 * sum(activation),)
+        if gpu:
+            inference.publish_operators(store.encode(), handle, test.space, test.cuda_target(), plan)
+            uploads = "\n".join(f"    cuda/_h2d((*weights)/{field}) -> (*device)/{field}" for field in fields)
+            layout(f"""def upload(*{model}/Weights/ #weights) -> (*{model}/Weights/ #device) {{
+{uploads}
+}}
+def test_forward(*{model}/Weights/ #weights, *[2]float64 #input) -> (*[1]float64 #output, optional *[{width}]float64 #activation) {{
+    upload(*weights/) -> device/:{model}/Weights/
+    cuda/_h2d(*input) -> features:[2]float64
+    if (isnullptr(activation)) {{
+        deepx/slots/forward(device/, features) -> prediction:[1]float64, _
+        cuda/_d2h(prediction) -> *output
+    }} else {{
+        deepx/slots/forward(device/, features) -> result:[1]float64, saved:[{width}]float64
+        cuda/_d2h(result) -> *output
+        cuda/_d2h(saved) -> *activation
+    }}
+}}""")
+            for destination, retained in (("_", 0), ("device_activation", width)):
+                with measure_storage(store) as statistics:
+                    run(store, "test_forward", inputs, ("device_output", destination))
+                assert data.get("device_output") == data.get("output")
+                assert int(statistics["allocations"]) == 6 + bool(retained), statistics
+                assert int(statistics["peak_tensor_bytes"]) == (4 + 4 * width + retained) * 8, statistics
+            assert data.get("device_activation") == data.get("activation")
+        return source
+
+
+def check_widths(gpu):
+    sources = set()
+    for width in (1, 3, 7, 16):
+        with tempfile.TemporaryDirectory() as directory:
+            store = f"shm://{directory}/library"
+            kernels = ("_copy", "struct/_new", "compactarray/_at", "compactarray/_set", "compactarray/_numel", "compactarray/_shape",
+                       "compactarray/_copy", "cuda/_h2d", "cuda/_d2h")
+            subprocess.run([tools / "kvlanglayout", "rwkernel", store, "clang",
+                            *(kvlang / "rwkernel" / (name + ".c") for name in kernels)], check=True)
+            sources.add(verify_width(store, width, gpu))
+    assert len(sources) == 1
+    device = "CPU and CUDA" if gpu else "CPU and TileLang layout"
+    print(f"PASS identical forward source at widths 1, 3, 7 and 16, {device}", flush=True)
 
 
 def check_cuda(profiler):
@@ -286,15 +429,15 @@ def check_cuda(profiler):
         store = f"shm://{directory}/library"
         target = test.cuda_target()
         interface = ctypes.CDLL(str(kvlang / f"lib/libkvlanglayout.{test.extension}"))
-        inference.layout(store.encode(), interface, True)
+        plan = inference.layout(store.encode(), interface, True)
         with connection(store) as handle:
-            kernels = inference.publish_operators(store.encode(), handle, test.space, target)
+            kernels = inference.publish_operators(store.encode(), handle, test.space, target, plan)
             for transfer in ("cuda/_h2d", "cuda/_d2h"):
                 assert test.Definition(handle, transfer).read(b".implementation/cpu/c/target") == b"slot"
             for definition, key, _ in kernels.values():
                 assert definition.get(".isa") == target.architecture
                 assert definition.get(key.rsplit("/", 1)[0] + "/target") == b"compute"
-            inference.verify_operators(store.encode(), handle, kernels, target, profiler)
+            inference.verify_operators(store.encode(), handle, kernels, target, profiler, plan.dependencies)
             test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
             data = inference.Definition(handle, test.space, "/test/")
             load_sample(store, data)
@@ -404,9 +547,11 @@ def main():
         return measure_feedforward(options.feedforward.resolve(), options.nvprof, options.v9)
     if options.cuda or options.nvprof:
         check_cuda(options.nvprof)
+    check_widths(options.cuda or options.nvprof is not None)
     with tempfile.TemporaryDirectory() as directory:
         store = f"shm://{directory}/library"
         prepare(store)
+        check_plan(store)
         expected = check_lessons(store, options.pytorch)
         if options.v9:
             command = [tools / "v9", "compile", store, "/lib/deepx/", "--rwfunc-only"]

@@ -2,6 +2,7 @@ import argparse
 import csv
 from contextlib import ExitStack, contextmanager
 import ctypes
+from dataclasses import dataclass, replace
 import errno
 import inspect
 import json
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Optional
 
 deepx = Path(__file__).resolve().parents[2] / "lib"
 project = deepx.parents[1] / "kvlang"
@@ -29,16 +31,17 @@ def layer_shapes(width):
 shapes = layer_shapes(4)
 
 
-def operators(width=4):
+def operators(width):
     dimensions = layer_shapes(width)
     hidden = dimensions[:3]
     output = dimensions[2:]
     return (
-        (f"linear2x{width}", linear, hidden, width, (2, width, False)),
-        (f"relu{width}", relu, ((width,),), width, (width,)),
-        (f"linear{width}x1", linear, output, 1, (width, 1, False)),
-        (f"linear_relu2x{width}", linear, hidden, width, (2, width, True)),
-        (f"linear_relu_linear2x{width}x1", linear_relu_linear, dimensions, 1, (2, width, 1)),
+        (f"linear2x{width}", linear, hidden, ((width,),), (2, width, False)),
+        (f"relu{width}", relu, ((width,),), ((width,),), (width,)),
+        (f"linear{width}x1", linear, output, ((1,),), (width, 1, False)),
+        (f"linear_relu2x{width}", linear, hidden, ((width,),), (2, width, True)),
+        (f"linear_relu_linear2x{width}x1", linear_relu_linear, dimensions, ((1,),), (2, width, 1, False)),
+        (f"linear_relu_linear2x{width}x1_save", linear_relu_linear, dimensions, ((1,), (width,)), (2, width, 1, True)),
     )
 
 
@@ -63,20 +66,27 @@ def caller():
     observe = "\n".join(
         f"    {source}[{index % 4}] -> *value{index}" for index, source in enumerate(["linear"] * 4 + ["activated"] * 4)
     )
-    def evaluate(entry, operation):
-        return f"""def {entry}({parameters}) -> (*float64 #result) {{
+    def evaluate(entry, function, save=False):
+        activation, writes, readback = "", "", ""
+        if function == "forward":
+            activation = ", retained:[4]float64" if save else ", _"
+        if save:
+            writes = "".join(f", *float64 #unit{index}" for index in range(4))
+            readback = "    cuda/_d2h(retained) -> values:[4]float64\n"
+            readback += "".join(f"    values[{index}] -> *unit{index}\n" for index in range(4))
+        return f"""def {entry}({parameters}) -> (*float64 #result{writes}) {{
 {statements}
-    {operation} -> prediction:[1]float64
+    deepx/slots/{function}(weights/, tensor0) -> prediction:[1]float64{activation}
     cuda/_d2h(prediction) -> host_result:[1]float64
     host_result[0] -> *result
-}}
+{readback}}}
 """
 
-    separate = evaluate("evaluate", "deepx/model/mlp/forward(weights/, tensor0)")
-    partial = evaluate("evaluate_partial", """deepx/slots/_linear_relu2x4(tensor0, weights/hidden_weight, weights/hidden_bias) -> hidden:[4]float64
-    deepx/slots/_linear4x1(hidden, weights/output_weight, weights/output_bias)""")
-    entire = evaluate("evaluate_entire", "deepx/slots/_linear_relu_linear2x4x1(tensor0, weights/hidden_weight, weights/hidden_bias, weights/output_weight, weights/output_bias)")
-    return separate + partial + entire + f"""def inspect_layers({parameters}) -> ({outputs}) {{
+    separate = evaluate("evaluate", "separate")
+    partial = evaluate("evaluate_partial", "partial")
+    entire = evaluate("evaluate_entire", "forward")
+    saved = evaluate("evaluate_saved", "forward", save=True)
+    return separate + partial + entire + saved + f"""def inspect_layers({parameters}) -> ({outputs}) {{
 {statements}
     deepx/slots/_linear2x4(tensor0, weights/hidden_weight, weights/hidden_bias) -> hidden:[4]float64
     deepx/slots/_relu4(hidden) -> activation:[4]float64
@@ -84,12 +94,169 @@ def caller():
     cuda/_d2h(activation) -> activated:[4]float64
 {observe}
 }}
+def separate_handoff() -> () {{
+    tutorial/sample() -> sample/:tutorial/Sample/
+    cuda/_h2d(sample/input) -> input:[2]float64
+    deepx/model/mlp/upload(sample/weights/) -> weights/:deepx/model/mlp/Weights/
+    deepx/slots/separate(weights/, input) -> prediction:[1]float64
+    cuda/_d2h(prediction) -> result:[1]float64
+    _println(result[0])
+}}
 """
 
 
 def check(status, operation):
     if status:
         raise OSError(-status, f"{operation}: {os.strerror(-status)}")
+
+
+@dataclass(frozen=True)
+class ForwardSlot:
+    name: str
+    kind: str
+    bits: int
+    line: int
+    column: int
+
+
+@dataclass(frozen=True)
+class TileLangPlan:
+    implementations: tuple
+    dependencies: tuple
+
+
+def forward_table(store, interface):
+    pointer = ctypes.c_void_p
+    size = ctypes.c_size_t
+    integer = ctypes.c_int32
+    visitor = ctypes.CFUNCTYPE(None, pointer, ctypes.c_uint32, integer, pointer, size, pointer, size,
+                              ctypes.c_uint64, integer, integer, pointer, size)
+    rows = {}
+
+    @visitor
+    def accept(context, row, column, name, length, kind, count, value, line, position, characters, character_count):
+        rows.setdefault(row, {})[column] = ForwardSlot(
+            ctypes.string_at(name, length).decode(), ctypes.string_at(kind, count).decode(), value, line, position
+        )
+
+    interface.kvlangLayoutOpenLibrary.restype = pointer
+    space = pointer()
+    handle = pointer(interface.kvlangLayoutOpenLibrary(store, ctypes.byref(space)))
+    if not handle:
+        raise RuntimeError("kvlangLayoutOpenLibrary failed")
+    message = ctypes.create_string_buffer(4096)
+    try:
+        library = space_interface("dylib" if sys.platform == "darwin" else "so")
+        sources = ("deepx/model/mlp/forward", "deepx/linear", "deepx/relu")
+        definitions = {name: Definition(space, library, f"/lib/{name}/") for name in sources}
+        dependencies = tuple((name, struct.unpack("<q", definition.get("‥ctime"))[0])
+                             for name, definition in definitions.items())
+        primitives = (deepx / "linear.kv").read_bytes()
+        for name in sources[1:]:
+            source = definitions[name].get(".src")
+            if not source.startswith(f"def {name.split('/')[-1]}(".encode()) or source not in primitives:
+                raise ValueError(f"{name}: no TileLang rule for this definition")
+        status = interface.kvlangLayoutVisitFunction(handle, sources[0].encode(), None, accept, message, len(message))
+        if status < 0:
+            raise ValueError(message.value.decode())
+        return rows, dependencies
+    finally:
+        interface.kvlangLayoutCloseLibrary(handle)
+
+
+def tilelang_path(rows, save):
+    calls = []
+    conditions = {}
+    row = 1
+    while True:
+        slots = rows[row]
+        entry = slots[0]
+        operation = entry.name
+        successor = row + 1
+        if operation == "_return":
+            return calls
+        if operation == "_goto":
+            successor = slots[-1].bits
+        elif operation == "_isnullptr" and slots[-1].name == "[0,2]":
+            conditions[slots[1].name] = not save
+        elif operation == "_not" and slots[-1].name in conditions:
+            conditions[slots[1].name] = not conditions[slots[-1].name]
+        elif operation == "_branch" and slots[-1].name in conditions:
+            successor = slots[-2 if conditions[slots[-1].name] else -3].bits
+        elif operation in ("deepx/linear", "deepx/relu", "compactarray/_copy"):
+            calls.append(slots)
+        else:
+            raise ValueError(f"deepx/model/mlp/forward:{entry.line}:{entry.column}: unsupported TileLang operation {operation}")
+        if successor <= row:
+            raise ValueError(f"deepx/model/mlp/forward:{row}: TileLang requires a forward-only path")
+        row = successor
+
+
+def tilelang_plan(rows):
+    pointer, optional = 4, 1
+    parameters = {column: (slot.kind, slot.bits) for column, slot in rows[0].items()}
+    if parameters != {-1: ("/lib/deepx/model/mlp/Weights/", pointer), -2: ("[2]float64", pointer),
+                      1: ("[1]float64", pointer), 2: ("[]float64", pointer | optional)}:
+        raise ValueError("deepx/model/mlp/forward: incompatible parameters for TileLang")
+    inference = tilelang_path(rows, False)
+    training = tilelang_path(rows, True)
+    if ([call[0].name for call in inference] != ["deepx/linear", "deepx/relu", "deepx/linear"] or training[:-1] != inference
+            or training[-1][0].name != "compactarray/_copy"):
+        raise ValueError("deepx/model/mlp/forward: expected two linear layers with one optional activation consumer")
+    first, rectify, last = inference
+    save = training[-1]
+    if (set(first) != {-3, -2, -1, 0, 1} or set(last) != set(first)
+            or set(rectify) != {0, 1} or set(save) != {-1, 0, 1}):
+        raise ValueError("deepx/model/mlp/forward: incompatible operation arity")
+    hidden = first[1].name
+    if (first[-1].name != "*[0,-2]" or hidden.startswith("*") or rectify[1].name != hidden
+            or last[-1].name != hidden or last[1].name != "*[0,1]" or save[-1].name != hidden or save[1].name != "*[0,2]"):
+        raise ValueError("deepx/model/mlp/forward: incompatible input, hidden or activation dependencies")
+    dimensions = re.fullmatch(r"\[([1-9][0-9]*)\]float64", first[-3].kind)
+    if not dimensions:
+        raise ValueError("deepx/model/mlp/forward: TileLang requires a fixed hidden dimension")
+    width = int(dimensions[1])
+    tensors = (first[-1], first[-2], first[-3], last[-2], last[-3])
+    if (tuple(slot.kind for slot in tensors) != tuple(map(array_type, layer_shapes(width)))
+            or last[1].kind != "[1]float64"
+            or any(slot.kind not in ("[]float64", first[-3].kind)
+                   for slot in (first[1], rectify[1], last[-1], save[-1], save[1]))):
+        raise ValueError("deepx/model/mlp/forward: incompatible matrix, bias or output shape")
+    prefix = "*[0,-1]/"
+    if not all(slot.name.startswith(prefix) and slot.name[len(prefix):].isidentifier() for slot in tensors[1:]):
+        raise ValueError("deepx/model/mlp/forward: expected weight fields")
+    return width, tuple(slot.name[len(prefix):] for slot in tensors[1:])
+
+
+def tilelang_program(width, fields, implementations):
+    entire, training = (entry[0] for entry in implementations[-2:])
+    hidden = f"[{width}]float64"
+    weights = [f"(*weights)/{field}" for field in fields]
+    first = ", ".join(["*input", *weights[:2]])
+    last = ", ".join(weights[2:])
+    parameters = "*deepx/model/mlp/Weights/ #weights, *[2]float64 #input"
+    result = "*[1]float64 #output"
+    source = f"""def deepx/slots/forward({parameters}) -> ({result}, optional *{hidden} #activation) {{
+    if (isnullptr(activation)) {{
+        deepx/slots/_{entire}({first}, {last}) -> *output
+    }} else {{
+        deepx/slots/_{training}({first}, {last}) -> *output, *activation
+    }}
+}}
+"""
+    if len(implementations) > 2:
+        linear, rectify, projection, partial = (entry[0] for entry in implementations[:-2])
+        source += f"""def deepx/slots/separate({parameters}) -> ({result}) {{
+    deepx/slots/_{linear}({first}) -> hidden:{hidden}
+    deepx/slots/_{rectify}(hidden) -> activation:{hidden}
+    deepx/slots/_{projection}(activation, {last}) -> *output
+}}
+def deepx/slots/partial({parameters}) -> ({result}) {{
+    deepx/slots/_{partial}({first}) -> activation:{hidden}
+    deepx/slots/_{projection}(activation, {last}) -> *output
+}}
+"""
+    return source
 
 
 def layout(store, interface, testing):
@@ -106,6 +273,7 @@ def layout(store, interface, testing):
             "rwkernel/compactarray/_at.c",
             "rwkernel/compactarray/_fill.c",
             "rwkernel/compactarray/_numel.c",
+            "rwkernel/compactarray/_shape.c",
             "rwkernel/compactarray/_copy.c",
             "rwkernel/compactarray/_set.c",
             "rwkernel/compactarray/_reinterpret.c",
@@ -120,10 +288,27 @@ def layout(store, interface, testing):
         cwd=project,
         check=True,
     )
+    model = deepx / "model/mlp"
+    for path in (deepx / "linear.kv", model / "loader.kv", model / "forward.kv"):
+        subprocess.run([command, path, store], check=True, stdout=subprocess.DEVNULL)
+    plan = plan_forward(store, interface, testing)
+    for path in (tutorial / "mlp.kv", tutorial / "04-cuda.kv"):
+        subprocess.run([command, path, store], check=True, stdout=subprocess.DEVNULL)
+    if testing:
+        subprocess.run([command, "/dev/stdin", store], input=caller(), text=True, check=True)
+    return plan
+
+
+def plan_forward(store, interface, testing):
+    rows, dependencies = forward_table(store, interface)
+    width, fields = tilelang_plan(rows)
+    implementations = operators(width)
+    if not testing:
+        implementations = implementations[-2:]
     message = ctypes.create_string_buffer(4096)
-    for name, _, dimensions, outputs, _ in operators():
+    for name, _, dimensions, outputs, _ in implementations:
         reads = (ctypes.c_char_p * len(dimensions))(*(array_type(shape).encode() for shape in dimensions))
-        writes = (ctypes.c_char_p * 1)(array_type((outputs,)).encode())
+        writes = (ctypes.c_char_p * len(outputs))(*(array_type(shape).encode() for shape in outputs))
         status = interface.kvlangLayoutDefineRwkernel(
             store,
             f"deepx/slots/_{name}".encode(),
@@ -139,16 +324,11 @@ def layout(store, interface, testing):
         )
         if status:
             raise ValueError(message.value.decode())
-    model = deepx / "model/mlp"
-    files = (deepx / "linear.kv", model / "loader.kv", deepx / "train/loss.kv", model / "forward.kv",
-             tutorial / "mlp.kv", tutorial / "04-cuda.kv")
-    sources = [path.read_bytes() for path in files]
-    if testing:
-        sources.append(caller().encode())
-    for source in sources:
-        if interface.kvlangLayoutCode(source, store, None, 0, message, len(message)):
-            raise ValueError(message.value.decode() + "\n" + source.decode())
-    print("layout: deepx/model/mlp/forward", flush=True)
+    program = tilelang_program(width, fields, implementations)
+    if interface.kvlangLayoutCode(program.encode(), store, None, 0, message, len(message)):
+        raise ValueError(message.value.decode())
+    print(f"layout: deepx/model/mlp/forward, width={width}, TileLang entries={len(implementations)}", flush=True)
+    return TileLangPlan(implementations, dependencies)
 
 
 def linear(name, inputs, outputs, rectify):
@@ -175,18 +355,11 @@ def linear(name, inputs, outputs, rectify):
     return compute
 
 
-def linear_relu_linear(name, inputs, width, outputs):
+def linear_relu_linear(name, inputs, width, outputs, save):
     import tilelang.language as T
 
-    @T.prim_func
-    def compute(
-        read1_features: T.Tensor((inputs,), "float64"),
-        read2_weight: T.Tensor((width, inputs), "float64"),
-        read3_bias: T.Tensor((width,), "float64"),
-        read4_weight: T.Tensor((outputs, width), "float64"),
-        read5_bias: T.Tensor((outputs,), "float64"),
-        write1_result: T.Tensor((outputs,), "float64"),
-    ):
+    @T.macro
+    def project(read1_features, read2_weight, read3_bias, read4_weight, read5_bias, write1_result, write2_activation):
         with T.Kernel(T.ceildiv(outputs, 128), threads=128, name=name) as block:
             row = block * 128 + T.get_thread_binding()
             if row < outputs:
@@ -197,8 +370,38 @@ def linear_relu_linear(name, inputs, width, outputs):
                     activation[0] = read3_bias[hidden]
                     for column in T.unroll(inputs):
                         activation[0] += read1_features[column] * read2_weight[hidden, column]
-                    total[0] += T.max(activation[0], T.float64(0)) * read4_weight[row, hidden]
+                    activation[0] = T.max(activation[0], T.float64(0))
+                    if save:
+                        if row == 0:
+                            write2_activation[hidden] = activation[0]
+                    total[0] += activation[0] * read4_weight[row, hidden]
                 write1_result[row] = total[0]
+
+    if save:
+        @T.prim_func
+        def training(
+            read1_features: T.Tensor((inputs,), "float64"),
+            read2_weight: T.Tensor((width, inputs), "float64"),
+            read3_bias: T.Tensor((width,), "float64"),
+            read4_weight: T.Tensor((outputs, width), "float64"),
+            read5_bias: T.Tensor((outputs,), "float64"),
+            write1_result: T.Tensor((outputs,), "float64"),
+            write2_activation: T.Tensor((width,), "float64"),
+        ):
+            project(read1_features, read2_weight, read3_bias, read4_weight, read5_bias, write1_result, write2_activation)
+
+        return training
+
+    @T.prim_func
+    def compute(
+        read1_features: T.Tensor((inputs,), "float64"),
+        read2_weight: T.Tensor((width, inputs), "float64"),
+        read3_bias: T.Tensor((width,), "float64"),
+        read4_weight: T.Tensor((outputs, width), "float64"),
+        read5_bias: T.Tensor((outputs,), "float64"),
+        write1_result: T.Tensor((outputs,), "float64"),
+    ):
+        project(read1_features, read2_weight, read3_bias, read4_weight, read5_bias, write1_result, write1_result)
 
     return compute
 
@@ -305,17 +508,17 @@ class Definition:
         ctypes.memmove(address, body + metadata, len(body) + len(metadata))
 
 
-def publish_operators(store, space, library, target, width=4):
+def publish_operators(store, space, library, target, plan):
     import tilelang
 
     root = Path(tilelang.__file__).parent
     architecture = target.architecture.decode()
     declarations = []
     sources = {}
-    for name, factory, dimensions, outputs, parameters in operators(width):
+    for name, factory, dimensions, outputs, parameters in plan.implementations:
         python, cuda = lower_operator(name, factory, parameters, architecture.rsplit("/", 1)[-1])
         reads = list(map(array_type, dimensions))
-        declarations.append(operation_source("deepx/slots", name, reads, [array_type((outputs,))], cuda, architecture))
+        declarations.append(operation_source("deepx/slots", name, reads, list(map(array_type, outputs)), cuda, architecture))
         sources[name] = python
     subprocess.run([project / "bin/kvlanglayout", "/dev/stdin", store], input="".join(declarations), text=True, check=True)
     definitions = {}
@@ -328,13 +531,14 @@ def publish_operators(store, space, library, target, width=4):
         definitions[name] = definition, key, definition.get(key)
     subprocess.run(
         [project / "bin/rwkernelcuda", "publish", store, f"-I{root}/src", f"-I{root}/3rdparty/cutlass/include",
+         *(f"--depends=/lib/{name}@{created}" for name, created in plan.dependencies),
          *(f"/lib/deepx/slots/_{name}" for name in sources)],
         check=True,
     )
     return definitions
 
 
-def verify(runtime, engine, definitions, submit):
+def verify(runtime, engine, definitions, dependencies, submit):
     import numpy
     import torch
 
@@ -345,12 +549,13 @@ def verify(runtime, engine, definitions, submit):
     cases[3, 10:14] = [-2, 0, 3, 1]
     cases[3, 14:18] = [1, -1, 4, 2]
     layers = numpy.empty((len(cases), 9))
+    retained = numpy.empty((len(cases), 5))
     reference = numpy.empty_like(layers)
     output = ctypes.c_double()
 
     def evaluate(row, function, intermediate=None, stale=False):
         results = intermediate.ctypes.data_as(ctypes.c_void_p) if intermediate is not None else ctypes.byref(output)
-        count = 8 if intermediate is not None else 1
+        count = len(intermediate) if intermediate is not None else 1
         identifier = ctypes.c_uint64()
         check(
             engine.createvthread(
@@ -389,7 +594,8 @@ def verify(runtime, engine, definitions, submit):
         activation = torch.relu(linear_result)
         result = torch.nn.functional.linear(activation, weights.reshape(1, 4), offset)
         reference[index] = torch.cat((linear_result, activation, result)).numpy()
-        evaluate(row, b"inspect_layers", layers[index])
+        evaluate(row, b"inspect_layers", layers[index, :8])
+        evaluate(row, b"evaluate_saved", retained[index])
         layers[index, -1] = observations[index, 0]
     numpy.testing.assert_allclose(layers, reference, rtol=1e-12, atol=1e-12)
     print(
@@ -401,32 +607,41 @@ def verify(runtime, engine, definitions, submit):
             for section in (slice(4), slice(4, 8), slice(8, 9))
         ],
     )
+    numpy.testing.assert_allclose(retained, reference[:, [8, 4, 5, 6, 7]], rtol=1e-12, atol=1e-12)
+    print(f"evaluate_saved: {len(cases)} predictions and saved activations passed")
     expected = reference[:, -1]
     for entry, result in zip(entries, observations.T):
         numpy.testing.assert_allclose(result, expected, rtol=1e-12, atol=1e-12)
         print(f"{entry.decode()}: {len(cases)} passed, max error vs PyTorch CPU={max(abs(result - expected)):.3g}")
-    consumers = {"linear2x4": 0, "relu4": 0, "linear4x1": 0, "linear_relu2x4": 1, "linear_relu_linear2x4x1": 2}
-    for name, (definition, key, timestamp) in definitions.items():
-        column = consumers[name]
+    consumers = {"linear2x4": 0, "relu4": 0, "linear4x1": 0, "linear_relu2x4": 1,
+                 "linear_relu_linear2x4x1": 2, "linear_relu_linear2x4x1_save": 3}
+    entries += (b"evaluate_saved",)
+    probes = [("_" + name, *record, consumers[name]) for name, record in definitions.items()]
+    library = next(iter(definitions.values()))[0].library
+    for name, timestamp in dependencies:
+        source = Definition(runtime.kvspace, library, f"/lib/{name}/")
+        probes.append((name, source, "‥ctime", struct.pack("<q", timestamp), 2))
+    for name, definition, key, timestamp, column in probes:
+        result = numpy.empty(5 if column == 3 else 1)
         definition.put(key, struct.pack("<q", time.time_ns()), "int64")
         try:
-            evaluate(cases[0], entries[column], stale=True)
+            evaluate(cases[0], entries[column], result, stale=True)
         finally:
             definition.put(key, timestamp, "int64")
-        evaluate(cases[0], entries[column])
-        numpy.testing.assert_equal(output.value, observations[0, column])
-        print(f"_{name}: stale code rejected, restored forward={output.value}")
+        evaluate(cases[0], entries[column], result)
+        numpy.testing.assert_array_equal(result, retained[0] if column == 3 else observations[0, column:column+1])
+        print(f"{name}: stale code rejected, restored forward={result[0]}")
 
 
 def verify_handoff(store, profiler):
     runner = project / "bin/kvlang"
-    command = [runner, "run", store, "/lib/tutorial/cuda_forward"]
+    command = [runner, "run", store, "/lib/separate_handoff"]
     identifier = None
     for steps, expected in [
-        (15, {"[CUDA memcpy HtoD]": 5}),
-        (5, {"_linear2x4": 1}),
-        (3, {"_relu4": 1}),
-        (3, {"_linear4x1": 1}),
+        (14, {"[CUDA memcpy HtoD]": 5}),
+        (3, {"_linear2x4": 1}),
+        (1, {"_relu4": 1}),
+        (1, {"_linear4x1": 1}),
         (0, {"[CUDA memcpy DtoH]": 1}),
     ]:
         if steps:
@@ -448,10 +663,6 @@ def verify_handoff(store, profiler):
         assert process.stdout.strip() == ("" if steps else "10.5")
         command = [runner, "resume", store, identifier]
     print(f"5 processes, vid={identifier}, forward=10.5")
-
-
-from dataclasses import dataclass, replace
-from typing import Optional
 
 
 @dataclass(frozen=True)
@@ -6046,7 +6257,7 @@ The host reads tokenizer and model configuration locally. The execution process 
     store = store.encode()
     extension = "dylib" if sys.platform == "darwin" else "so"
     interface = ctypes.CDLL(str(project / f"lib/libkvlanglayout.{extension}"))
-    layout(store, interface, not (arguments.layout_only or arguments.publish))
+    plan = layout(store, interface, not (arguments.layout_only or arguments.publish))
     if arguments.layout_only:
         return
     engine = ctypes.CDLL(str(project / f"lib/libruntimec3.{extension}"))
@@ -6063,17 +6274,17 @@ The host reads tokenizer and model configuration locally. The execution process 
     if not handle:
         raise RuntimeError("kvlangLayoutOpenLibrary failed")
     try:
-        operators_by_name = publish_operators(store, space, library, target)
+        operators_by_name = publish_operators(store, space, library, target, plan)
         if arguments.publish:
             print(f"kvlang holder {store.decode()}")
             print(f"kvlang run {store.decode()} /lib/tutorial/cuda_forward")
             return
-        verify_operators(store, space, operators_by_name, target, arguments.nvprof)
+        verify_operators(store, space, operators_by_name, target, arguments.nvprof, plan.dependencies)
     finally:
         interface.kvlangLayoutCloseLibrary(handle)
 
 
-def verify_operators(store, space, operators_by_name, target, profiler):
+def verify_operators(store, space, operators_by_name, target, profiler, dependencies):
     engine = runtime_engine()
     from tutorial.cuda.test import execution_channel, holder
 
@@ -6095,9 +6306,9 @@ def verify_operators(store, space, operators_by_name, target, profiler):
             verify_handoff(store, profiler)
             with tempfile.TemporaryFile() as diagnostics:
                 with execution_channel(store.decode(), diagnostics) as submit:
-                    verify(runtime, engine, operators_by_name, submit)
+                    verify(runtime, engine, operators_by_name, dependencies, submit)
                 diagnostics.seek(0)
-                assert diagnostics.read().count(b"[stale-entry]") == len(operators_by_name)
+                assert diagnostics.read().count(b"[stale-entry]") == len(operators_by_name) + len(dependencies)
     finally:
         check(engine.unloadrwkernels(ctypes.byref(runtime)), "unloadrwkernels")
 

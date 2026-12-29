@@ -1,14 +1,8 @@
 lib deepx/model/mlp {
-    def forward_cpu(*deepx/model/mlp/Weights/ #weights, *[2]float64 #input) -> (*[1]float64 #output, optional *[4]float64 #activation) {
-        deepx/linear(*input, (*weights)/hidden_weight, (*weights)/hidden_bias) -> hidden:[4]float64
+    def forward(*deepx/model/mlp/Weights/ #weights, *[2]float64 #input) -> (*[1]float64 #output, optional *[]float64 #activation) {
+        deepx/linear(*input, (*weights)/hidden_weight, (*weights)/hidden_bias) -> hidden:[]float64
         deepx/relu() -> hidden
         deepx/linear(hidden, (*weights)/output_weight, (*weights)/output_bias) -> *output
         if (!isnullptr(activation)) { compactarray/_copy(hidden) -> *activation }
-    }
-
-    def forward(*deepx/model/mlp/Weights/ #weights, *[2]float64 #input) -> (*[1]float64 #output) {
-        deepx/linear2x4(*input, (*weights)/hidden_weight, (*weights)/hidden_bias) -> hidden:[4]float64
-        deepx/relu4(hidden) -> activated:[4]float64
-        deepx/linear4x1(activated, (*weights)/output_weight, (*weights)/output_bias) -> *output
     }
 }

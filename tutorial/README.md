@@ -26,7 +26,7 @@ space="shm://$directory/library"
 tools=../kvlang/bin
 kernels=../kvlang/rwkernel
 "$tools/kvlanglayout" rwkernel "$space" clang \
-  "$kernels"/{_copy,_println,compactarray/{_at,_set,_fill,_copy,_numel,_reinterpret,_reshape},networld/fs/_read,string/{_encode,_cmp}}.c \
+  "$kernels"/{_copy,_println,compactarray/{_at,_set,_fill,_copy,_numel,_shape,_reinterpret,_reshape},networld/fs/_read,string/{_encode,_cmp}}.c \
   lib/safetensors/_tensor.c
 for source in lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward,03-train}.kv
 do
@@ -41,17 +41,17 @@ done
 
 ## 01 前向
 
-打开 [forward_cpu](../lib/model/mlp/forward.kv)。两个[线性层](../lib/linear.kv)之间有一次 ReLU，把负数置零。输入 `[1, -2]` 经第一层得到 `[1, -1, -3, 3]`，激活后为 `[1, 0, 0, 3]`。第二层算出 `1×1 + 0×(−1) + 0×2 + 3×3 + 0.5 = 10.5`。
+打开 [forward](../lib/model/mlp/forward.kv)。两个[线性层](../lib/linear.kv)之间有一次 ReLU，把负数置零。输入 `[1, -2]` 经第一层得到 `[1, -1, -3, 3]`，激活后为 `[1, 0, 0, 3]`。第二层算出 `1×1 + 0×(−1) + 0×2 + 3×3 + 0.5 = 10.5`。
 
 ```kv
-deepx/model/mlp/forward_cpu(sample/weights/, sample/input) -> prediction:[1]float64, _
+deepx/model/mlp/forward(sample/weights/, sample/input) -> prediction:[1]float64, _
 ```
 
 `sample/weights/` 是一组权重键。最后一个写参用 `_` 占位，表示这次没有绑定可选的激活值输出。
 
 ## 02 手写反向传播
 
-[第二课](02-backward.kv)把同一个写参绑定到 `activation:[4]float64`，供[反向函数](../lib/model/mlp/backward.kv)使用。这里的导数由模型作者写出。当前 DeepX 还没有自动求导。
+[第二课](02-backward.kv)把同一个写参绑定到 `activation:[]float64`，供[反向函数](../lib/model/mlp/backward.kv)使用。这里的导数由模型作者写出。当前 DeepX 还没有自动求导。
 
 令输入为 `x`，激活值为 `h`，输出层权重为 `v`，预测为 `ŷ`，目标为 `y`。[损失函数](../lib/train/loss.kv)计算 `L = (ŷ − y)² / 2`。本例 `δ = ŷ − y = 9`。
 
@@ -105,11 +105,20 @@ python3 -B rwkernel/tool/tilelang_forward.py --publish "$directory/mlp"
 
 默认用 CPU 解释执行，训练本身只调用 KVLang。测试可叠加以下选项。
 
-- `--cuda` 需要第四课的环境、NumPy 和 PyTorch。对同一批 260 组输入，分别检验逐层执行、首层与激活融合、整段融合，另检查跨进程恢复和更改实现后的失效行为。整段读写码只返回预测值，需要保留激活时应选前两种实现。
+- `--cuda` 需要第四课的环境、NumPy 和 PyTorch。对同一批 260 组输入，检验逐层、局部融合和整段融合的结果，另检查跨进程恢复和更改实现后的失效行为。整段融合根据可选写参的绑定，选择只返回预测值或同时返回激活值的读写码。
 - `--layouts` 需要构建 `rwkernelcuda`，检查[语言模型布局](05-inference.md#先检查布局)，无需显卡和权重。
-- `--nvprof /usr/local/cuda-12.6/bin/nvprof` 用同一份权重逐一核对三种计划的设备记录。每次上传 5 个数组共 152 字节，下载 8 字节的预测值。逐层、局部融合、整段融合分别启动 3、2、1 次，有效张量峰值分别是 224、192、160 字节。另由 `kvlang holder --statistics` 报告实际分配容量峰值。设备时间仅统计该次读写码的运行，不含传输和宿主调度。
+- `--nvprof /usr/local/cuda-12.6/bin/nvprof` 用同一份权重核对四种执行计划。每次上传 5 个数组共 152 字节。设备时间仅统计读写码的运行，不含传输和宿主调度。`kvlang holder --statistics` 单独报告实际分配容量峰值。
 - `--pytorch` 用 PyTorch 的 CPU 自动求导独立计算 65 组参考结果，逐项核对预测、损失、1,105 个参数梯度及更新。参考梯度只用于比较。
 - `--v9` 需要另行构建 `v9`，检查编译产物、复跑前三课并对比整条损失曲线。
+
+按启动次数、有效张量峰值升序排列。仅在验证激活值时额外下载 32 字节。
+
+| 执行计划 | 启动次数 | 有效张量峰值（字节） | 下载（字节） |
+| --- | ---: | ---: | ---: |
+| 整段融合，预测 | 1 | 160 | 8 |
+| 整段融合，预测和激活 | 1 | 192 | 40 |
+| 首层和激活融合 | 2 | 192 | 8 |
+| 逐层执行 | 3 | 224 | 8 |
 
 ```bash
 python3 -B tutorial/test.py
