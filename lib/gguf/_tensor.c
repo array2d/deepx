@@ -90,6 +90,20 @@ static int gguf_descriptor(GGUFReader *reader, GGUFTensor *entry) {
     return __builtin_mul_overflow(elements, width, &entry->length) ? -EOVERFLOW : 0;
 }
 
+static int gguf_key_order(const void *left, const void *right) {
+    const kvspace_segment_t *first = left, *second = right;
+    if (first->length != second->length) return first->length < second->length ? -1 : 1;
+    return memcmp(first->data, second->data, first->length);
+}
+
+static bool gguf_unique_keys(void *records, size_t count, size_t stride) {
+    qsort(records, count, stride, gguf_key_order);
+    const uint8_t *previous = records;
+    for (size_t index = 1; index < count; ++index, previous += stride)
+        if (!gguf_key_order(previous, previous + stride)) return false;
+    return true;
+}
+
 static int gguf_order(const void *left, const void *right) {
     const GGUFTensor *first = left, *second = right;
     return (first->offset > second->offset) - (first->offset < second->offset);
@@ -153,6 +167,8 @@ static int gguf_index(HostCall *call, const uint8_t *file, int64_t size) {
         if (entry->offset < end || entry->length > size - entry->offset) status = -EBADMSG;
         else end = entry->offset + entry->length;
     }
+    if (!status && (!gguf_unique_keys(fields, field_count, sizeof *fields) ||
+                    !gguf_unique_keys(entries, count, sizeof *entries))) status = -EBADMSG;
     if (!status) status = gguf_publish(call, fields, field_count, entries, count);
     free(entries);
     free(fields);

@@ -24,8 +24,7 @@ static int safetensors_integer(struct json_object *array, size_t index, int64_t 
 
 static int safetensors_entry(SafetensorsEntry *entry, struct json_object *description) {
     struct json_object *type, *offsets;
-    if (!json_object_is_type(description, json_type_object) ||
-        !json_object_object_get_ex(description, "dtype", &type) || !json_object_is_type(type, json_type_string) ||
+    if (!json_object_object_get_ex(description, "dtype", &type) || !json_object_is_type(type, json_type_string) ||
         !json_object_object_get_ex(description, "shape", &entry->shape) || !json_object_is_type(entry->shape, json_type_array) ||
         !json_object_object_get_ex(description, "data_offsets", &offsets) || !json_object_is_type(offsets, json_type_array) ||
         json_object_array_length(offsets) != 2 || safetensors_integer(offsets, 0, &entry->begin) ||
@@ -51,20 +50,35 @@ static int safetensors_entry(SafetensorsEntry *entry, struct json_object *descri
     return entry->end - entry->begin == bytes ? 0 : -EBADMSG;
 }
 
-static int safetensors_publish(HostCall *call, struct json_object *header, int64_t base, int64_t bytes) {
+static size_t safetensors_fields(const char *header, size_t length) {
+    size_t count = 0;
+    bool quoted = false;
+    for (size_t index = 0; index < length; ++index) {
+        if (header[index] == '"') quoted = !quoted;
+        else if (quoted && header[index] == '\\') ++index;
+        else if (!quoted && header[index] == ':') ++count;
+    }
+    return count;
+}
+
+static int safetensors_publish(HostCall *call, struct json_object *header, size_t fields, int64_t base, int64_t bytes) {
     if (!json_object_is_type(header, json_type_object)) return -EBADMSG;
     SafetensorsEntry *entries = calloc((size_t)json_object_object_length(header) + 1, sizeof *entries);
     if (!entries) return -ENOMEM;
     size_t count = 0;
     int status = 0;
+    size_t members = json_object_object_length(header);
     json_object_object_foreach(header, name, description) {
+        if (!*name || !json_object_is_type(description, json_type_object)) { status = -EBADMSG; break; }
+        members += json_object_object_length(description);
         if (!strcmp(name, "__metadata__")) continue;
         entries[count].name = name;
         status = safetensors_entry(&entries[count], description);
         if (status) break;
         ++count;
     }
-    qsort(entries, count, sizeof *entries, safetensors_order);
+    if (!status && members != fields) status = -EBADMSG;
+    if (!status) qsort(entries, count, sizeof *entries, safetensors_order);
     int64_t position = 0;
     for (size_t index = 0; !status && index < count; ++index) {
         if (entries[index].begin != position) status = -EBADMSG;
@@ -115,7 +129,7 @@ static int rwkernel_safetensors_tensor(HostCall *call) {
             json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
             struct json_object *header = json_tokener_parse_ex(parser, data, (int)length);
             if (json_tokener_get_error(parser) == json_tokener_success && json_tokener_get_parse_end(parser) == length)
-                status = safetensors_publish(call, header, 8 + length, information.st_size - 8 - length);
+                status = safetensors_publish(call, header, safetensors_fields(data, length), 8 + length, information.st_size - 8 - length);
             json_object_put(header);
         }
     }
