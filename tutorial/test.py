@@ -35,11 +35,21 @@ def run(store, function, reads=(), writes=()):
 
 def prepare(store):
     command = tools / "kvlanglayout"
+    tensor = project / "lib/safetensors/_tensor.c"
+    with tempfile.TemporaryDirectory() as directory:
+        invalid = Path(directory) / tensor.name
+        invalid.write_bytes(tensor.read_bytes().replace(b" on cpu\n", b"\n", 1))
+        rejected = subprocess.run([command, "rwkernel", store, "clang", invalid], capture_output=True)
+        assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"on cpu" in rejected.stderr, rejected
     kernels = ("_copy", "_println", "compactarray/_at", "compactarray/_set", "compactarray/_fill",
                "compactarray/_copy", "compactarray/_numel", "compactarray/_reinterpret", "compactarray/_reshape",
                "networld/fs/_read", "string/_encode", "string/_cmp")
     subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
-                    project / "lib/safetensors/_tensor.c"], check=True)
+                    tensor], check=True)
+    with connection(store) as handle:
+        definition = test.Definition(handle, "safetensors/_tensor")
+        assert definition.read(b".implementation/cpu/c/target") == b"host"
+        assert definition.read(b".src/cpu/c/tensor.c") == tensor.read_bytes()
     sources = ("lib/linear", "lib/model/mlp/loader", "lib/model/mlp/forward", "lib/train/loss", "lib/train/optimizer",
                "lib/model/mlp/backward", "tutorial/mlp", "tutorial/01-forward", "tutorial/02-backward", "tutorial/03-train")
     for source in sources:
@@ -279,6 +289,11 @@ def check_cuda(profiler):
         inference.layout(store.encode(), interface, True)
         with connection(store) as handle:
             kernels = inference.publish_operators(store.encode(), handle, test.space, target)
+            for transfer in ("cuda/_h2d", "cuda/_d2h"):
+                assert test.Definition(handle, transfer).read(b".implementation/cpu/c/target") == b"slot"
+            for definition, key, _ in kernels.values():
+                assert definition.get(".isa") == target.architecture
+                assert definition.get(key.rsplit("/", 1)[0] + "/target") == b"compute"
             inference.verify_operators(store.encode(), handle, kernels, target, profiler)
             test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
             data = inference.Definition(handle, test.space, "/test/")

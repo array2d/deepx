@@ -245,7 +245,7 @@ def space_interface(extension):
 
 
 class Target(ctypes.Structure):
-    _fields_ = [("architecture", ctypes.c_char_p), ("path", ctypes.c_char_p), ("implementation", ctypes.c_char_p)]
+    _fields_ = [("architecture", ctypes.c_char_p), ("path", ctypes.c_char_p), ("language", ctypes.c_char_p)]
 
 
 class Runtime(ctypes.Structure):
@@ -309,22 +309,23 @@ def publish_operators(store, space, library, target, width=4):
     import tilelang
 
     root = Path(tilelang.__file__).parent
-    architecture = target.path.decode().split("/")[-1]
+    architecture = target.architecture.decode()
     declarations = []
     sources = {}
     for name, factory, dimensions, outputs, parameters in operators(width):
-        python, cuda = lower_operator(name, factory, parameters, architecture)
+        python, cuda = lower_operator(name, factory, parameters, architecture.rsplit("/", 1)[-1])
         reads = list(map(array_type, dimensions))
-        declarations.append(operation_source("deepx/slots", name, reads, [array_type((outputs,))], cuda))
+        declarations.append(operation_source("deepx/slots", name, reads, [array_type((outputs,))], cuda, architecture))
         sources[name] = python
     subprocess.run([project / "bin/kvlanglayout", "/dev/stdin", store], input="".join(declarations), text=True, check=True)
     definitions = {}
     for name, python in sources.items():
         definition = Definition(space, library, f"/lib/deepx/slots/_{name}/")
-        directory = b".src/tilelang/"
+        directory = f".src/{architecture}/tilelang/".encode()
         check(library.kvspaceMakeIndex(space, directory, len(directory), definition.anchor, text_strict), directory)
-        definition.put(f".src/tilelang/{name}.py", python)
-        definitions[name] = definition, definition.get(".implementation/cuda/‥ctime")
+        definition.put(f".src/{architecture}/tilelang/{name}.py", python)
+        key = f".implementation/{architecture}/cuda/‥ctime"
+        definitions[name] = definition, key, definition.get(key)
     subprocess.run(
         [project / "bin/rwkernelcuda", "publish", store, f"-I{root}/src", f"-I{root}/3rdparty/cutlass/include",
          *(f"/lib/deepx/slots/_{name}" for name in sources)],
@@ -405,8 +406,7 @@ def verify(runtime, engine, definitions, submit):
         numpy.testing.assert_allclose(result, expected, rtol=1e-12, atol=1e-12)
         print(f"{entry.decode()}: {len(cases)} passed, max error vs PyTorch CPU={max(abs(result - expected)):.3g}")
     consumers = {"linear2x4": 0, "relu4": 0, "linear4x1": 0, "linear_relu2x4": 1, "linear_relu_linear2x4x1": 2}
-    for name, (definition, timestamp) in definitions.items():
-        key = ".implementation/cuda/‥ctime"
+    for name, (definition, key, timestamp) in definitions.items():
         column = consumers[name]
         definition.put(key, struct.pack("<q", time.time_ns()), "int64")
         try:
@@ -1372,11 +1372,11 @@ def decoder_operations(geometry):
     return operations
 
 
-def operation_source(family, operator, reads, writes, source):
+def operation_source(family, operator, reads, writes, source, architecture="gpu/nvidia"):
     def signature(types, direction):
         return ", ".join(f"{kind} #{direction}{index}" for index, kind in enumerate(types))
 
-    return f'def {family}/_{operator}({signature(reads, "input")}) -> ({signature(writes, "output")}) {{ cuda = r#"{source}"# }}\n'
+    return f'def {family}/_{operator}({signature(reads, "input")}) -> ({signature(writes, "output")}) on {architecture} {{ cuda = r#"{source}"# }}\n'
 
 
 def draft_operations(geometry):

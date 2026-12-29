@@ -1,4 +1,4 @@
-// def quantization/_q8_0([+]float32|[+]uint16 #values) -> ([+]uint8 #blocks)
+// def quantization/_q8_0([+]float32|[+]uint16 #values) -> ([+]uint8 #blocks) on cpu
 #include <rwkernel_slot.h>
 #include <math.h>
 
