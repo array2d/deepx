@@ -43,18 +43,31 @@ def prepare(store):
         assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"unsupported c" in rejected.stderr, rejected
     kernels = ("_copy", "_println", "compactarray/_at", "compactarray/_set", "compactarray/_fill",
                "compactarray/_copy", "compactarray/_numel", "compactarray/_shape", "compactarray/_reinterpret", "compactarray/_reshape",
-               "networld/fs/_read", "string/_encode", "string/_cmp", "string/_len",
-               "string/_formatint", "string/_find", "string/_concat", "string/_slice", "struct/_new", "map/_new",
-               "kvspace/_listlen", "kvspace/_listat", "kvlang/_resolvekey", "kvlang/_function", "kvlang/_layout")
+               "networld/fs/_read", "string/_encode", "string/_cmp", "struct/_new")
     subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
                     tensor], check=True)
     with connection(store) as handle:
         definition = test.Definition(handle, "safetensors/_tensor")
         assert definition.read(b".implementation/cpu/c/target") == b"host"
         assert definition.read(b".src/cpu/c/tensor.c") == tensor.read_bytes()
-    sources = ("lib/linear", "lib/model/mlp/loader", "lib/model/mlp/forward", "lib/train/loss", "lib/train/optimizer",
-               "lib/train/differentiate", "lib/model/mlp/backward", "tutorial/mlp", "tutorial/01-forward", "tutorial/02-backward")
-    for source in sources:
+    for source in ("lib/linear", "lib/model/mlp/loader", "lib/model/mlp/forward", "tutorial/mlp", "tutorial/01-forward"):
+        subprocess.run([command, project / (source + ".kv"), store], check=True, stdout=subprocess.DEVNULL)
+    prepare_training(store)
+
+
+def prepare_differentiation(store):
+    command = tools / "kvlanglayout"
+    kernels = ("string/_len", "string/_formatint", "string/_find", "string/_concat", "string/_slice", "map/_new",
+               "kvspace/_listlen", "kvspace/_listat", "kvlang/_resolvekey", "kvlang/_function", "kvlang/_layout")
+    subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels)],
+                   check=True)
+    subprocess.run([command, project / "lib/train/differentiate.kv", store], check=True, stdout=subprocess.DEVNULL)
+
+
+def prepare_training(store):
+    command = tools / "kvlanglayout"
+    prepare_differentiation(store)
+    for source in ("lib/train/loss", "lib/train/optimizer", "lib/model/mlp/backward", "tutorial/02-backward"):
         subprocess.run([command, project / (source + ".kv"), store], check=True, stdout=subprocess.DEVNULL)
     with connection(store) as handle:
         original = test.Definition(handle, model + "/forward")
@@ -525,6 +538,11 @@ def verify_width(store, width, gpu):
         source = definition.read(b".src")
         test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
         data = inference.Definition(handle, test.space, "/test/")
+        prepare_differentiation(store)
+        data.put("function", (model + "/forward").encode("utf-32le"), "[]char/utf32")
+        run(store, "deepx/train/differentiate", ("function",), ("reverse",))
+        reverse = data.get("reverse").decode("utf-32le")
+        assert reverse == "derivative/" + model + "/forward", reverse
         data.put("weights/", b"", "/lib/" + model + "/Weights/")
         values = ([1.0, -2.0], [1, 1] * width, range(width), [2] * width, [0.5])
         for name, shape, numbers in zip(("input", *("weights/" + key for key in fields)), shapes, values):
@@ -536,6 +554,13 @@ def verify_width(store, width, gpu):
         run(store, model + "/forward", inputs, outputs)
         assert struct.unpack(f"<{width}d", data.get("activation")) == activation
         assert struct.unpack("<d", data.get("output")) == (0.5 + 2 * sum(activation),)
+        data.put("seed", struct.pack("<d", 1.0), "[1]float64")
+        run(store, reverse, (*inputs, "seed"), ("gradient/", "input_gradient"))
+        slopes = [2 if value > 0 else 0 for value in activation]
+        assert struct.unpack("<2d", data.get("input_gradient")) == (sum(slopes),) * 2
+        expected = ([value for slope in slopes for value in (slope, -2 * slope)], slopes, activation, (1,))
+        for name, values in zip(fields, expected):
+            assert struct.unpack(f"<{len(values)}d", data.get("gradient/" + name)) == tuple(values), name
         if gpu:
             inference.publish_operators(store.encode(), handle, test.space, test.cuda_target(), plan)
             uploads = "\n".join(f"    cuda/_h2d((*weights)/{field}) -> (*device)/{field}" for field in fields)
@@ -570,13 +595,43 @@ def check_widths(gpu):
         with tempfile.TemporaryDirectory() as directory:
             store = f"shm://{directory}/library"
             kernels = ("_copy", "struct/_new", "compactarray/_at", "compactarray/_set", "compactarray/_numel", "compactarray/_shape",
-                       "compactarray/_copy", "cuda/_h2d", "cuda/_d2h")
+                       "compactarray/_copy", "compactarray/_fill", "string/_encode", "string/_cmp", "cuda/_h2d", "cuda/_d2h")
             subprocess.run([tools / "kvlanglayout", "rwkernel", store, "clang",
                             *(kvlang / "rwkernel" / (name + ".c") for name in kernels)], check=True)
             sources.add(verify_width(store, width, gpu))
     assert len(sources) == 1
     device = "CPU and CUDA" if gpu else "CPU and TileLang layout"
-    print(f"PASS identical forward source at widths 1, 3, 7 and 16, {device}", flush=True)
+    print(f"PASS identical forward source at widths 1, 3, 7 and 16, {device}, all automatic CPU gradients", flush=True)
+
+
+def check_mixed_training(store, data):
+    prepare_training(store)
+    data.put("rate", struct.pack("<d", 0.005), "float64")
+    inputs = ("sample/input", "sample/target", "rate")
+    maximum = 0.0
+
+    def compare(left, right):
+        nonlocal maximum
+        actual, expected = data.get(left), data.get(right)
+        assert len(actual) == len(expected) and actual, left
+        for (first,), (second,) in zip(struct.iter_unpack("<d", actual), struct.iter_unpack("<d", expected)):
+            assert isclose(first, second, rel_tol=1e-12, abs_tol=1e-12), (left, first, second)
+            maximum = max(maximum, abs(first - second))
+
+    with measure_storage(store) as statistics:
+        for _ in range(8):
+            run(store, "tutorial/cuda_predict", ("loaded/", "sample/input"), ("prediction",))
+            run(store, "tutorial/update_from_prediction", (*inputs, "prediction"), ("loaded/", "mixed_loss"))
+            run(store, "tutorial/step", inputs, ("sample/weights/", "cpu_loss"))
+            compare("mixed_loss", "cpu_loss")
+            for field in fields:
+                compare("loaded/" + field, "sample/weights/" + field)
+        run(store, "tutorial/cuda_predict", ("loaded/", "sample/input"), ("prediction",))
+        run(store, model + "/forward", ("sample/weights/", "sample/input"), ("cpu_prediction", "_"))
+        compare("prediction", "cpu_prediction")
+        check_close(struct.unpack("<d", data.get("prediction"))[0], 2.1673321936169243)
+    assert int(statistics["allocations"]) == 9 * 6, statistics
+    print(f"PASS CUDA forward and automatic CPU backward, 8 losses and 136 weights, max error {maximum:.3g}", flush=True)
 
 
 def check_cuda(profiler):
@@ -604,6 +659,7 @@ def check_cuda(profiler):
             if profiler:
                 measure_forward(store, data, profiler, Path(directory))
             print("PASS Safetensors to CUDA, prediction 10.5", flush=True)
+            check_mixed_training(store, data)
 
 
 def measure_feedforward(directory, profiler, compile_cpu):

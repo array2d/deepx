@@ -103,6 +103,8 @@ tutorial/step(sample/input, sample/target, 0.005) -> sample/weights/, loss:float
 
 步号从 0 开始。每行损失属于本次更新前的权重。步号 7 对应的损失约为 `0.400221`，第 8 次更新后的预测为 `2.1673321936169243`，据此算得损失约为 `0.222666`。这组数值用来核对梯度和更新顺序。
 
+同一份权重也能先用第四课的 `tutorial/cuda_predict` 预测，再调用 `tutorial/update_from_prediction`。预测与反向之间保持输入和权重不变。GPU 只回传预测值，CPU 用原权重重算反向所需的激活值，最后更新权重。
+
 ## 04 CUDA 前向
 
 需要带 NVIDIA GPU 的 Linux 主机、[KVLang CUDA 运行环境](https://github.com/array2d/kvlang/blob/feat/676/tutorial/README.md#cuda) 和 TileLang。先在终端一发布程序并显式启动显存持有进程。
@@ -128,7 +130,7 @@ python3 -B rwkernel/tool/tilelang_forward.py --publish "$directory/mlp"
 
 默认用 CPU 解释执行，训练本身只调用 KVLang。测试可叠加以下选项。
 
-- `--cuda` 需要第四课的环境、NumPy 和 PyTorch。对同一批 260 组输入，检验逐层、局部融合和整段融合的结果，另检查跨进程恢复和更改实现后的失效行为。整段融合根据可选写参的绑定，选择只返回预测值或同时返回激活值的读写码。
+- `--cuda` 需要第四课的环境、NumPy 和 PyTorch。对同一批 260 组输入，检验逐层、局部融合和整段融合的结果，另检查跨进程恢复和更改实现后的失效行为。整段融合根据可选写参的绑定，选择只返回预测值或同时返回激活值的读写码。混合训练逐步与 CPU 对照 8 个损失、136 个参数值和最终预测，绝对与相对误差容限均为 `1e-12`。
 - `--layouts` 需要构建 `rwkernelcuda`，检查[语言模型布局](05-inference.md#先检查布局)，无需显卡和权重。
 - `--nvprof /usr/local/cuda-12.6/bin/nvprof` 用同一份权重核对四种执行计划。每次上传 5 个数组共 152 字节。设备时间仅统计读写码的运行，不含传输和宿主调度。`kvlang holder --statistics` 单独报告实际分配容量峰值。
 - `--pytorch` 用 PyTorch 的 CPU 自动求导独立计算 65 组参考结果，逐项核对预测、损失、130 个输入梯度、1,105 个参数梯度及更新。参考梯度只用于比较。
