@@ -1,0 +1,10 @@
+lib tutorial {
+    def cuda_forward() -> () {
+        tutorial/sample() -> sample/:tutorial/Sample/
+        cuda/_h2d(sample/input) -> input:[2]float64
+        deepx/model/mlp/upload(sample/weights/) -> weights/:deepx/model/mlp/Weights/
+        deepx/model/mlp/forward(weights/, input) -> prediction:[1]float64
+        cuda/_d2h(prediction) -> result:[1]float64
+        _println(result[0])
+    }
+}

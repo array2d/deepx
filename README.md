@@ -35,46 +35,22 @@ KVLang 保存虚拟线程的栈与指令位置。DeepX 保存会话历史、注�
 - [会话](lib/infer/session.kv)、[生成](lib/infer/generate.kv)、[采样](lib/infer/sampling.kv)和[连续批处理](lib/infer/batch.kv)组织推理。预填充的中间分块给可选输出传 `_`，只在最后一块计算下一词元的分数。
 - [GGUF](lib/gguf/_tensor.c) 和 [Safetensors](lib/safetensors/_tensor.c) 在宿主建立张量索引。[Q8_0](lib/quantization/_q8_0.c) 将每 32 个值编码为 34 字节。
 
-## 从源码运行
+## 运行教程
 
-并列检出 DeepX、KVLang 的 `feat/676` 分支和 KVSpace `v0.3.47`。按 KVLang 的 `deps.json` 准备依赖，使用支持 `_Float16` 的 C 编译器。在 DeepX 根目录执行以下命令，构建时注册本仓库的 C 读写码。
+[从 CPU 前向到语言模型推理](tutorial/README.md)依次介绍以下五课。在相邻目录检出 KVLang 的 `feat/676` 分支和 KVSpace `v0.3.47`，按[准备说明](tutorial/README.md#准备)构建。前三课可以直接用 `kvlang run` 执行。
 
-```sh
-make -C ../kvlang rwkernelcuda KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECTORIES="$PWD/lib"
+1. [前向](tutorial/01-forward.kv)对[公共样本](tutorial/mlp.kv)预测，结果为 `10.5`。
+2. [反向传播](tutorial/02-backward.kv)展示[手写反向函数](lib/model/mlp/backward.kv)如何使用激活值计算 17 个梯度。
+3. [训练](tutorial/03-train.kv)使用[平方误差的一半](lib/train/loss.kv)和[梯度下降](lib/train/optimizer.kv)，8 次原地更新后损失从 `40.5` 降至约 `0.22267`。
+4. [CUDA 前向](tutorial/04-cuda.kv)使用同一组初始权重。TileLang 生成 CUDA 源码，KVLang 发布读写码，执行器在显存上完成三层计算。
+5. [语言模型推理](tutorial/05-inference.md)用 Qwen3-0.6B 演示权重装载、生成、历史复用和释放。
+
+在 DeepX 根目录运行 [CPU 验收](tutorial/test.py)，用数值差分逐个检查梯度和更新结果。
+
+```bash
+make -C ../kvlang runtimec3 KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECTORIES="$PWD/lib"
+python3 -B tutorial/test.py
 ```
-
-### 用 CPU 训练感知机
-
-[示例](example/mlp.kv)对一个样本连续更新 8 次。训练时，前向函数把激活值交给[反向函数](lib/model/mlp/backward.kv)。预测时，同一个输出位填 `_`。[损失函数](lib/train/loss.kv)给出误差平方的一半和对预测值的导数。反向函数先算完全部梯度，再用[梯度下降](lib/train/optimizer.kv)更新原来的 `weights/`。
-
-在 Bash 或 Zsh 里运行，训练只需要 KVLang 的布局器和执行器。
-
-```sh
-directory=$(mktemp -d)
-space="shm://$directory/library"
-tools=../kvlang/bin
-kernels=../kvlang/rwkernel
-"$tools/kvlanglayout" rwkernel "$space" clang \
-  "$kernels"/{_copy,_println,struct/_new,compactarray/{_at,_set,_fill,_copy,_numel},cuda/{_h2d,_d2h}}.c
-for source in lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer}.kv lib/model/mlp/backward.kv example/mlp.kv
-do
-  "$tools/kvlanglayout" "$source" "$space"
-done
-"$tools/kvlang" run "$space" /lib/train_mlp
-```
-
-首行和末行分别是训练前后的预测值，中间 8 行是步号和更新前的损失。目标为 `1.5`，预测从 `10.5` 降至约 `2.16733`，损失从 `40.5` 降至约 `0.22267`。这组数据用于验证反向传播和更新顺序。
-
-### 验证语言模型
-
-在 CPU 上检查 Qwen3 的布局无需模型权重。第二条命令用 NumPy、gguf 和 safetensors 对照本地模型，其中 `weights` 指向含配置与权重的目录。
-
-```sh
-python3 -B rwkernel/tool/tilelang_forward.py --model qwen3 --layout-only
-python3 -B rwkernel/tool/tilelang_forward.py --model "$weights" --check-weights
-```
-
-在 CUDA 主机上构建时加 `KVLANG_CUDA=ON`。TileLang 将计算降为 CUDA 源码，布局器将实现和参数写入 KVSpace，`rwkernelcuda` 编译、验证后发布到对应架构路径。安装 TileLang 和 PyTorch 后，不带参数运行[实验工具](rwkernel/tool/tilelang_forward.py)可验证感知机前向。`--help` 列出权重发布、显存持有、会话和服务命令。`--compile-cpu` 需要在构建命令中增加 `v9` 目标。
 
 ## 实现进度
 

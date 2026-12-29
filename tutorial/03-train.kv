@@ -1,0 +1,13 @@
+lib tutorial {
+    def train() -> () {
+        tutorial/sample() -> sample/:tutorial/Sample/
+        step:int64 = 0
+        while (step < 8) {
+            deepx/model/mlp/train(sample/input, sample/target, 0.005) -> sample/weights/, loss:float64
+            _println(step, loss)
+            step = step + 1
+        }
+        deepx/model/mlp/forward_cpu(sample/weights/, sample/input) -> prediction:[1]float64, _
+        _println(prediction[0])
+    }
+}

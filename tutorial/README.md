@@ -1,0 +1,111 @@
+# DeepX 教程
+
+前四课用同一个 [2 → 4 → 1 感知机](../lib/model/mlp/)和[样本](mlp.kv)。先算一次预测，再求每个参数的梯度，更新参数，最后在 GPU 上重算初始预测。第五课换成真实语言模型。
+
+| 课次 | 源码 | 核对结果 |
+| --- | --- | --- |
+| 01 | [CPU 前向](01-forward.kv) | 预测值 `10.5` |
+| 02 | [手写反向传播](02-backward.kv) | 损失 `40.5`，对预测值的导数为 `9`，共 17 个参数梯度 |
+| 03 | [训练](03-train.kv) | 8 步后预测约为 `2.16733` |
+| 04 | [CUDA 前向](04-cuda.kv) | 初始预测仍为 `10.5` |
+| 05 | [语言模型推理](05-inference.md) | 比较首次生成与复用历史后的词元 |
+
+## 准备
+
+在 DeepX 根目录使用 Bash 或 Zsh。相邻目录放 [KVLang](https://github.com/array2d/kvlang/tree/feat/676) 和 [KVSpace](https://github.com/array2d/kvspace/tree/v0.3.47)。按 [KVLang 构建说明](https://github.com/array2d/kvlang/blob/feat/676/README_CN.md) 准备依赖。构建时指定 DeepX 的 `lib/`，让宿主能找到模型格式读写码。其中的量化代码需要支持 `_Float16` 的 C 编译器。
+
+```bash
+make -C ../kvlang runtimec3 KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECTORIES="$PWD/lib"
+```
+
+前三课只用 CPU，直接运行 KVLang 即可。先登记读写码和普通函数，再按顺序调用三个入口。输出保存在终端，每个入口都从新的样本开始。
+
+```bash
+directory=$(mktemp -d)
+space="shm://$directory/library"
+tools=../kvlang/bin
+kernels=../kvlang/rwkernel
+"$tools/kvlanglayout" rwkernel "$space" clang \
+  "$kernels"/{_copy,_println,compactarray/{_at,_set,_fill,_copy,_numel}}.c
+for source in lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward,03-train}.kv
+do
+  "$tools/kvlanglayout" "$source" "$space"
+done
+"$tools/kvlang" run "$space" /lib/tutorial/forward
+"$tools/kvlang" run "$space" /lib/tutorial/backward
+"$tools/kvlang" run "$space" /lib/tutorial/train
+```
+
+## 01 前向
+
+打开 [forward_cpu](../lib/model/mlp/forward.kv)。两个[线性层](../lib/linear.kv)之间有一次 ReLU，把负数置零。输入 `[1, -2]` 经第一层得到 `[1, -1, -3, 3]`，激活后为 `[1, 0, 0, 3]`。第二层算出 `1×1 + 0×(−1) + 0×2 + 3×3 + 0.5 = 10.5`。
+
+```kv
+deepx/model/mlp/forward_cpu(sample/weights/, sample/input) -> prediction:[1]float64, _
+```
+
+`sample/weights/` 是一组权重键。最后一个写参用 `_` 占位，表示这次没有绑定可选的激活值输出。
+
+## 02 手写反向传播
+
+[第二课](02-backward.kv)把同一个写参绑定到 `activation:[4]float64`，供[反向函数](../lib/model/mlp/backward.kv)使用。这里的导数由模型作者写出。当前 DeepX 还没有自动求导。
+
+令输入为 `x`，激活值为 `h`，输出层权重为 `v`，预测为 `ŷ`，目标为 `y`。[损失函数](../lib/train/loss.kv)计算 `L = (ŷ − y)² / 2`。本例 `δ = ŷ − y = 9`。
+
+- 输出层第 i 个权重的梯度是 `δ × h[i]`，输出偏置的梯度是 `δ`。
+- 当 `h[i] > 0` 时，令 `s = δ × v[i]`。否则 `s = 0`，包括 ReLU 正好在零点的情况。
+- 隐藏层第 i 行第 j 个权重的梯度是 `s × x[j]`，该行偏置的梯度是 `s`。
+
+第一行打印损失和 δ。中间四行按隐藏单元顺序打印两个输入权重的梯度、隐藏偏置的梯度和对应输出权重的梯度。末行打印输出偏置的梯度。
+
+```text
+40.5 9.0
+9.0 -18.0 9.0 9.0
+0.0 -0.0 0.0 0.0
+0.0 -0.0 0.0 0.0
+27.0 -54.0 27.0 27.0
+9.0
+```
+
+## 03 更新权重
+
+[第三课](03-train.kv)连续使用同一个样本。每步先用同一份权重完成前向和反向，再执行[梯度下降](../lib/train/optimizer.kv)。定义中的 `inplace` 允许读写原键，调用时 `sample/weights/` 只出现一次。
+
+```kv
+deepx/model/mlp/train(sample/input, sample/target, 0.005) -> sample/weights/, loss:float64
+```
+
+步号从 0 开始。每行损失属于本次更新前的权重。步号 7 对应的损失约为 `0.400221`，第 8 次更新后的预测为 `2.1673321936169243`，据此算得损失约为 `0.222666`。这组数值用来核对梯度和更新顺序。
+
+## 04 CUDA 前向
+
+需要带 NVIDIA GPU 的 Linux 主机、[KVLang CUDA 运行环境](https://github.com/array2d/kvlang/blob/feat/676/tutorial/README.md#cuda) 和 TileLang。先在终端一发布程序并显式启动显存持有进程。
+
+```bash
+make -C ../kvlang rwkernelcuda KVLANG_CUDA=ON KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECTORIES="$PWD/lib"
+directory=$(mktemp -d)
+python3 -B rwkernel/tool/tilelang_forward.py --publish "$directory/mlp"
+../kvlang/bin/kvlang holder "shm://$directory/mlp/space"
+```
+
+发布时 TileLang 生成 CUDA 源码，layout 登记源码和参数，`rwkernelcuda` 委托 `nvcc` 编译并验证。终端二也进入 DeepX 根目录，执行 `read -r store`，粘贴终端一 `holder ready` 后面的完整地址并回车。
+
+```bash
+../kvlang/bin/kvlang run "$store" /lib/tutorial/cuda_forward
+```
+
+[第四课](04-cuda.kv)把输入和[四个权重数组](../lib/model/mlp/loader.kv)传入显存，连续执行两次线性变换和中间的激活，最后用 `cuda/_d2h` 回传一个 `float64`。发布进程已经退出，可重复运行最后一条命令。完成后在终端一按 Ctrl+C 停止持有进程。
+
+## 验收
+
+[测试](test.py)覆盖 4 个隐藏单元的 16 种开关组合，逐个用中心差分检查 17 个参数，再核对原键更新。ReLU 在零点不可导，另用四个输入都为零的例子验证约定。此时只有输出偏置的梯度非零。
+
+默认只运行 CPU。加 `--v9` 会检查编译产物和整条损失曲线，需要按 KVLang 构建说明另行构建 `v9`。加 `--cuda` 需要第四课的环境、NumPy 和 PyTorch，会验证跨进程恢复和 260 组前向结果。
+
+```bash
+python3 -B tutorial/test.py
+python3 -B tutorial/test.py --v9
+python3 -B tutorial/test.py --v9 --cuda
+```
+
+下一课查看[语言模型的权重、会话和历史复用](05-inference.md)。

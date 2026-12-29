@@ -1,0 +1,15 @@
+lib tutorial {
+    def backward() -> () {
+        tutorial/sample() -> sample/:tutorial/Sample/
+        deepx/model/mlp/forward_cpu(sample/weights/, sample/input) -> prediction:[1]float64, activation:[4]float64
+        deepx/train/half_squared_error(prediction[0], sample/target) -> loss:float64, derivative:float64
+        deepx/model/mlp/backward(sample/weights/, sample/input, activation, derivative) -> gradient/:deepx/model/mlp/Weights/
+        _println(loss, derivative)
+        row:int64 = 0
+        while (row < 4) {
+            _println(gradient/hidden_weight[row,0], gradient/hidden_weight[row,1], gradient/hidden_bias[row], gradient/output_weight[0,row])
+            row = row + 1
+        }
+        _println(gradient/output_bias[0])
+    }
+}

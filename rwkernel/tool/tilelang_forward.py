@@ -19,7 +19,7 @@ import time
 deepx = Path(__file__).resolve().parents[2] / "lib"
 project = deepx.parents[1] / "kvlang"
 sys.path.insert(0, str(project))
-sample = (1.0, -2.0, 1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 2.0, -1.0, 0.0, 1.0, 0.0, -1.0, 1.0, -1.0, 2.0, 3.0, 0.5)
+tutorial = deepx.parent / "tutorial"
 shapes = ((2,), (4, 2), (4,), (1, 4), (1,))
 
 
@@ -37,14 +37,15 @@ def array_type(shape):
 
 def caller():
     names = []
-    body = []
-    for number, shape in enumerate(shapes):
+    body = ["    host/:deepx/model/mlp/Weights/ = {}"]
+    destinations = ["input:[2]float64", "host/hidden_weight", "host/hidden_bias", "host/output_weight", "host/output_bias"]
+    for number, (shape, destination) in enumerate(zip(shapes, destinations)):
         arguments = [f"input{number}_{index}" for index in range(math.prod(shape))]
         names.extend(arguments)
         values = ", ".join(f"*{argument}" for argument in arguments)
-        body.append(f"    compactarray/_fill({values}) -> host{number}:{array_type(shape)}")
-    body.append("    cuda/_h2d(host0) -> tensor0:[2]float64")
-    body.append("    deepx/model/mlp/upload(host1, host2, host3, host4) -> weights/:deepx/model/mlp/Weights/")
+        body.append(f"    compactarray/_fill({values}) -> {destination}")
+    body.append("    cuda/_h2d(input) -> tensor0:[2]float64")
+    body.append("    deepx/model/mlp/upload(host/) -> weights/:deepx/model/mlp/Weights/")
     parameters = ", ".join(f"*float64 #{name}" for name in names)
     statements = "\n".join(body)
     outputs = ", ".join(f"*float64 #value{index}" for index in range(8))
@@ -66,11 +67,6 @@ def inspect_layers({parameters}) -> ({outputs}) {{
     cuda/_d2h(activation) -> activated:[4]float64
 {observe}
 }}
-
-def example() -> () {{
-    evaluate({", ".join(map(str, sample))}) -> answer:float64
-    _println(answer)
-}}
 """
 
 
@@ -79,7 +75,7 @@ def check(status, operation):
         raise OSError(-status, f"{operation}: {os.strerror(-status)}")
 
 
-def layout(store, interface):
+def layout(store, interface, testing):
     command = project / "bin/kvlanglayout"
     subprocess.run(
         [
@@ -89,6 +85,7 @@ def layout(store, interface):
             "clang",
             "rwkernel/_copy.c",
             "rwkernel/_println.c",
+            "rwkernel/struct/_new.c",
             "rwkernel/compactarray/_at.c",
             "rwkernel/compactarray/_fill.c",
             "rwkernel/cuda/_h2d.c",
@@ -116,9 +113,12 @@ def layout(store, interface):
         )
         if status:
             raise ValueError(message.value.decode())
-    layers = (deepx / "linear.kv").read_bytes()
     model = deepx / "model/mlp"
-    for source in (layers, (model / "loader.kv").read_bytes(), (model / "forward.kv").read_bytes(), caller().encode()):
+    files = (deepx / "linear.kv", model / "loader.kv", model / "forward.kv", tutorial / "mlp.kv", tutorial / "04-cuda.kv")
+    sources = [path.read_bytes() for path in files]
+    if testing:
+        sources.append(caller().encode())
+    for source in sources:
         if interface.kvlangLayoutCode(source, store, None, 0, message, len(message)):
             raise ValueError(message.value.decode() + "\n" + source.decode())
     print("layout: deepx/model/mlp/forward", flush=True)
@@ -281,8 +281,7 @@ def verify(runtime, engine, definitions, submit):
     import torch
 
     generator = numpy.random.default_rng(676)
-    cases = generator.normal(size=(260, len(sample)))
-    cases[0] = sample
+    cases = generator.normal(size=(260, sum(map(math.prod, shapes))))
     cases[1:4] = 0
     cases[2, -1] = -0.25
     cases[3, 10:14] = [-2, 0, 3, 1]
@@ -355,16 +354,16 @@ def verify(runtime, engine, definitions, submit):
         finally:
             definition.put(key, timestamp, "int64")
         evaluate(cases[0])
-        numpy.testing.assert_equal(output.value, 10.5)
+        numpy.testing.assert_equal(output.value, actual[0])
         print(f"_{name}: stale code rejected, restored forward={output.value}")
 
 
 def verify_handoff(store, profiler):
     runner = project / "bin/kvlang"
-    command = [runner, "run", store, "/lib/example"]
+    command = [runner, "run", store, "/lib/tutorial/cuda_forward"]
     identifier = None
     for steps, expected in [
-        (12, {"[CUDA memcpy HtoD]": 5}),
+        (14, {"[CUDA memcpy HtoD]": 5}),
         (5, {"_linear2x4": 1}),
         (3, {"_relu4": 1}),
         (3, {"_linear4x1": 1}),
@@ -5966,21 +5965,10 @@ The host reads tokenizer and model configuration locally. The execution process 
     store = store.encode()
     extension = "dylib" if sys.platform == "darwin" else "so"
     interface = ctypes.CDLL(str(project / f"lib/libkvlanglayout.{extension}"))
-    layout(store, interface)
+    layout(store, interface, not (arguments.layout_only or arguments.publish))
     if arguments.layout_only:
         return
-    engine = runtime_engine()
-    from tutorial.cuda.test import execution_channel, holder
-
-    engine.createvthread.argtypes = (
-        ctypes.POINTER(Runtime),
-        ctypes.c_char_p,
-        ctypes.c_void_p,
-        ctypes.c_uint16,
-        ctypes.c_uint16,
-        ctypes.POINTER(ctypes.c_uint64),
-    )
-    engine.readvthreadresults.argtypes = (ctypes.POINTER(Runtime), ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint16)
+    engine = ctypes.CDLL(str(project / f"lib/libruntimec3.{extension}"))
     engine.rwkernel_cuda_target.restype = ctypes.POINTER(Target)
     target = engine.rwkernel_cuda_target()
     if not target:
@@ -5993,14 +5981,37 @@ The host reads tokenizer and model configuration locally. The execution process 
     handle = ctypes.c_void_p(interface.kvlangLayoutOpenLibrary(store, ctypes.byref(space)))
     if not handle:
         raise RuntimeError("kvlangLayoutOpenLibrary failed")
-    runtime = Runtime(space)
     try:
         operators_by_name = publish_operators(store, space, library, target)
+        if arguments.publish:
+            print(f"kvlang holder {store.decode()}")
+            print(f"kvlang run {store.decode()} /lib/tutorial/cuda_forward")
+            return
+        verify_operators(store, space, operators_by_name, target, arguments.nvprof)
+    finally:
+        interface.kvlangLayoutCloseLibrary(handle)
+
+
+def verify_operators(store, space, operators_by_name, target, profiler):
+    engine = runtime_engine()
+    from tutorial.cuda.test import execution_channel, holder
+
+    engine.createvthread.argtypes = (
+        ctypes.POINTER(Runtime),
+        ctypes.c_char_p,
+        ctypes.c_void_p,
+        ctypes.c_uint16,
+        ctypes.c_uint16,
+        ctypes.POINTER(ctypes.c_uint64),
+    )
+    engine.readvthreadresults.argtypes = (ctypes.POINTER(Runtime), ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint16)
+    runtime = Runtime(space)
+    try:
         for name in operators_by_name:
             artifact = f"/lib/deepx/slots/_{name}/{target.path.decode()}"
             check(engine.loadrwkernel(ctypes.byref(runtime), artifact.encode()), artifact)
         with holder(store.decode()):
-            verify_handoff(store, arguments.nvprof)
+            verify_handoff(store, profiler)
             with tempfile.TemporaryFile() as diagnostics:
                 with execution_channel(store.decode(), diagnostics) as submit:
                     verify(runtime, engine, operators_by_name, submit)
@@ -6008,10 +6019,6 @@ The host reads tokenizer and model configuration locally. The execution process 
                 assert diagnostics.read().count(b"[stale-entry]") == len(operators_by_name)
     finally:
         check(engine.unloadrwkernels(ctypes.byref(runtime)), "unloadrwkernels")
-        interface.kvlangLayoutCloseLibrary(handle)
-    if arguments.publish:
-        print(f"kvlang holder {store.decode()}", flush=True)
-        print(f"kvlang run {store.decode()} /lib/example", flush=True)
 
 
 if __name__ == "__main__":

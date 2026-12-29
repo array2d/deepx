@@ -22,8 +22,7 @@ lib deepx/model/mlp {
     ) -> (inplace *deepx/model/mlp/Weights/ #weights, *float64 #loss) {
         deepx/model/mlp/forward_cpu(*weights/, *input) -> prediction:[1]float64, activation:[4]float64
         deepx/train/half_squared_error(prediction[0], *target) -> *loss, derivative:float64
-        gradient/:deepx/model/mlp/Weights/ = {}
-        deepx/model/mlp/backward(*weights/, *input, activation, derivative) -> gradient/
+        deepx/model/mlp/backward(*weights/, *input, activation, derivative) -> gradient/:deepx/model/mlp/Weights/
         row:int64 = 0
         while (row < 4) {
             column:int64 = 0
