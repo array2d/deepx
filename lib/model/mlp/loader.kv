@@ -1,0 +1,18 @@
+lib deepx/model/mlp {
+    def Weights/ {
+        hidden_weight:[4,2]float64
+        hidden_bias:[4]float64
+        output_weight:[1,4]float64
+        output_bias:[1]float64
+    }
+
+    def upload(
+        *[4,2]float64 #hidden_weight, *[4]float64 #hidden_bias,
+        *[1,4]float64 #output_weight, *[1]float64 #output_bias
+    ) -> (*deepx/model/mlp/Weights/ #weights) {
+        cuda/_h2d(*hidden_weight) -> (*weights)/hidden_weight
+        cuda/_h2d(*hidden_bias) -> (*weights)/hidden_bias
+        cuda/_h2d(*output_weight) -> (*weights)/output_weight
+        cuda/_h2d(*output_bias) -> (*weights)/output_bias
+    }
+}

@@ -1,0 +1,13 @@
+lib deepx {
+    def linear2x4(*[2]float64 #input, *[4,2]float64 #weight, *[4]float64 #bias) -> (*[4]float64 #output) {
+        deepx/slots/_linear2x4(*input, *weight, *bias) -> *output
+    }
+
+    def linear4x1(*[4]float64 #input, *[1,4]float64 #weight, *[1]float64 #bias) -> (*[1]float64 #output) {
+        deepx/slots/_linear4x1(*input, *weight, *bias) -> *output
+    }
+
+    def relu4(*[4]float64 #input) -> (*[4]float64 #output) {
+        deepx/slots/_relu4(*input) -> *output
+    }
+}
