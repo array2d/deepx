@@ -826,25 +826,30 @@ class DecoderGeometry:
         return re.sub(r"deepx/model/(?=project\(|forward\(|Weights/)", f"deepx/model/{self.family}/",
                       "\n".join(files)).replace("deepx/_", self.family + "/_")
 
+    def inference_declarations(self):
+        yield f"context_capacity:int64 = {self.context}"
+        yield f"vocabulary_size:int64 = {self.vocabulary}"
+        operations = decoder_operations(self)
+        names = ("initialize", "prefix", "scores", "rank", "probabilities")
+        if self.lanes > 1:
+            yield f"lane_count:int64 = {self.lanes}"
+            yield self.requests
+        else:
+            yield f"verification_rows:int64 = {self.verification_rows}"
+            names += ("final_norm", "verify_norm", "verify_scores", "verify_rank", "verify_probabilities", "verify_greedy")
+        for name in names:
+            for output in operations[name][1]:
+                yield output.removeprefix("inplace ")
+
     def inference_source(self):
         folder = deepx / "infer"
         parts = ["batch.kv"] if self.lanes > 1 else ["session.kv", "generate.kv"]
         program = "\n".join((folder / path).read_text() for path in parts)
         reference = replace(samples["qwen2"], lanes=4 if self.lanes > 1 else 1)
-        tensors = {reference.cache: self.cache, reference.page_table: self.page_table}
+        declarations = dict(zip(reference.inference_declarations(), self.inference_declarations()))
+        pattern = r"(?<!\w)(?:" + "|".join(map(re.escape, declarations)) + r")(?!\w)"
+        program = re.sub(pattern, lambda match: declarations[match[0]], program)
         program = program.replace("token == 151645 || token == 151643", " || ".join(f"token == {token}" for token in self.stops))
-        dimensions = {
-            512: self.context,
-            513: self.context + 1,
-            896: self.hidden,
-            151936: self.vocabulary,
-            152064: self.scan_blocks * 256,
-            4: self.lanes if self.lanes > 1 else self.verification_rows,
-        }
-        if self.draft:
-            dimensions[3] = self.verification_rows - 1
-        values = {**tensors, **{str(k): str(v) for k, v in dimensions.items()}}
-        program = re.sub("|".join(map(re.escape, tensors)) + r"|\b\d+\b", lambda m: values.get(m[0], m[0]), program)
         if self.draft:
             program = attach_draft(program)
         return (folder / "sampling.kv").read_text() + "\n" + program
@@ -2676,12 +2681,12 @@ def attach_draft(program):
         .replace("*position -> previous:int64", "*position -> previous:int64\n            index -> begin:int64")
         .replace("end:int64 = length", "end:int64 = length\n            deepx/model/dflash2/start(replay, *draft_cost, *limit) -> assist:bool, model_proposed:int64, model_accepted:int64")
         .replace("*prompt, index, *batch)", "*prompt, index, *batch, assist)")
-        .replace("                if ((replay && index + 8 <= end) || repeat > 0) {", """                deepx/model/dflash2/schedule(*limit, produced, *draft_cost, model_proposed, model_accepted, repeat) -> assist, draft:bool
+        .replace("                if ((replay && index + verification_rows <= end) || repeat > 0) {", """                deepx/model/dflash2/schedule(*limit, produced, *draft_cost, model_proposed, model_accepted, repeat) -> assist, draft:bool
                 if (draft) {
                     deepx/model/dflash2/propose((*weights)/draft/, (*weights)/embedding, (*weights)/classifier, token, index, begin) -> state/draft/, sequence, model_proposed
                 }
-                if ((replay && index + 8 <= end) || repeat > 0 || draft) {""")
-        .replace("sequence, index, 8) -> *cache", "sequence, index, 8, assist) -> *cache")
+                if ((replay && index + verification_rows <= end) || repeat > 0 || draft) {""")
+        .replace("sequence, index, verification_rows) -> *cache", "sequence, index, verification_rows, assist) -> *cache")
         .replace("sequence, index, 1) -> *cache", "sequence, index, 1, assist) -> *cache")
         .replace("accepted = accepted + 1", "accepted = accepted + 1\n                        if (draft) { model_accepted = model_accepted + 1 }")
     )
@@ -2929,7 +2934,7 @@ def previous_runtime(repository, directory, prompts, records, geometry):
         print("deepx-infer matched", sum(len(data["generated"]) for data in records.values()), "tokens", flush=True)
 
 
-def place_model(library, layout_only):
+def place_model(library, layout_only, report=None):
     layout_command = project / "bin/kvlanglayout"
     geometry = library.geometry
     family = geometry.family
@@ -2951,12 +2956,13 @@ def place_model(library, layout_only):
             text=True,
             check=True,
             stdout=subprocess.DEVNULL,
+            stderr=report,
         )
     command = [project / "bin/rwkernelcuda", "check" if layout_only else "publish", library.connection]
     for namespace, operators in operations.items():
         for name, (_, _, blocks, threads) in operators.items():
             command.extend([f"/lib/{namespace}/_{name}", f"--launch={blocks},1,1,{threads},1,1,0"])
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, stdout=report)
 
 
 def verify_transfers(library, name, trace, reads, identifier):
@@ -5299,6 +5305,8 @@ def model_identity(directory, draft=None):
 def decoder_experiment(arguments, store):
     from tutorial.cuda import test
 
+    if not arguments.layout_only:
+        runtime_engine()
     geometry = (
         samples[str(arguments.model)]
         if arguments.layout_only and str(arguments.model) in samples
@@ -5334,7 +5342,6 @@ def decoder_experiment(arguments, store):
             geometry = replace(geometry, context=arguments.context or geometry.context, lanes=arguments.lanes or 1)
         library = DecoderLibrary(store, handle, geometry)
         if arguments.store:
-            runtime_engine()
             from contextlib import redirect_stdout
 
             if arguments.serve is not None:

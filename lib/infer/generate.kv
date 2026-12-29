@@ -25,9 +25,12 @@ lib deepx/infer {
         inplace *[]int64 #tokens, *int64 #count, *int64 #reused
     ) {
         time/_now() -> started:int64
+        context_capacity:int64 = 512
+        vocabulary_size:int64 = 151936
+        verification_rows:int64 = 4
         compactarray/_numel(*prompt) -> length:int64
         compactarray/_numel(*tokens) -> capacity:int64
-        valid:bool = length > 0 && length <= 512 && *limit > 0 && *limit <= capacity
+        valid:bool = length > 0 && length <= context_capacity && *limit > 0 && *limit <= capacity
         (*sampling)/repetition -> penalty:float64
         (*sampling)/presence -> presence:float64
         (*sampling)/frequency -> frequency:float64
@@ -36,13 +39,13 @@ lib deepx/infer {
         (*sampling)/top_p -> mass:float64
         (*sampling)/min_p -> minimum:float64
         penalize:bool = penalty != 1.0 || presence != 0.0 || frequency != 0.0
-        valid = valid && temperature >= 0.0 && candidates > 0 && candidates <= 151936 && mass > 0.0 && mass <= 1.0 && minimum >= 0.0 && minimum <= 1.0
-        valid = valid && *lookup >= 0 && *lookup <= 512 && presence >= -2.0 && presence <= 2.0 && frequency >= -2.0 && frequency <= 2.0
-        valid = valid && penalty > 0.0 && *limit <= 513 - length && *position >= 0 && *position <= 512
+        valid = valid && temperature >= 0.0 && candidates > 0 && candidates <= vocabulary_size && mass > 0.0 && mass <= 1.0 && minimum >= 0.0 && minimum <= 1.0
+        valid = valid && *lookup >= 0 && *lookup <= context_capacity && presence >= -2.0 && presence <= 2.0 && frequency >= -2.0 && frequency <= 2.0
+        valid = valid && penalty > 0.0 && *limit <= context_capacity + 1 - length && *position >= 0 && *position <= context_capacity
         index:int64 = 0
         while (valid && index < length) {
             (*prompt)[index] -> item:int64
-            valid = item >= 0 && item < 151936
+            valid = item >= 0 && item < vocabulary_size
             index = index + 1
         }
         if (valid) {
@@ -87,17 +90,17 @@ lib deepx/infer {
                 replay = replay && index < end
                 if (replay) { replay = (*history)[index] == token }
                 repeat:int64 = 0
-                if (!replay && *lookup > 0 && produced > 0 && produced + 4 <= *limit) {
+                if (!replay && *lookup > 0 && produced > 0 && produced + verification_rows <= *limit) {
                     deepx/infer/lookup(*history, index, token, *lookup) -> repeat
                     if (repeat > 0) {
                         deepx/_repeat(repeat, index) -> sequence
-                        repeated = repeated + 3
+                        repeated = repeated + verification_rows - 1
                     }
                 }
-                if ((replay && index + 4 <= end) || repeat > 0) {
+                if ((replay && index + verification_rows <= end) || repeat > 0) {
                     if (!replay) {
-                        deepx/model/forward(*weights/, sequence, index, 4) -> *cache, state/:deepx/transformer/, _
-                        deepx/_remember(state/hidden, index, 4) -> *representations
+                        deepx/model/forward(*weights/, sequence, index, verification_rows) -> *cache, state/:deepx/transformer/, _
+                        deepx/_remember(state/hidden, index, verification_rows) -> *representations
                     }
                     deepx/_verify_norm((*weights)/scales, *representations, index) -> normalized:[4,896]float32
                     deepx/_verify_scores((*weights)/embedding, normalized) -> predictions:[4,151936]float32
@@ -110,7 +113,7 @@ lib deepx/infer {
                     if (temperature > 0.0) {
                         deepx/_verify_rank(predictions) -> ranked:[4,151936]uint64
                         merge_width:int64 = 1024
-                        while (merge_width < 151936) {
+                        while (merge_width < vocabulary_size) {
                             deepx/_verify_merge(ranked, merge_width, candidates) -> merged:[4,151936]uint64
                             merge_width = merge_width + merge_width
                             deepx/_verify_merge(merged, merge_width, candidates) -> ranked
@@ -123,8 +126,8 @@ lib deepx/infer {
                     }
                     deepx/_accept(choices, index + 1) -> sequence, decisions:[4]int64
                     cuda/_d2h(decisions) -> host:[]int64
-                    group = 4
-                    proposed = proposed + 3
+                    group = verification_rows
+                    proposed = proposed + verification_rows - 1
                 } else {
                     if (replay) {
                         deepx/_final_norm((*weights)/scales, index + 1, *representations) -> cached:[896]float32
@@ -144,7 +147,7 @@ lib deepx/infer {
                     if (temperature > 0.0) {
                         deepx/_rank(scores) -> order:[151936]uint64
                         merge_width:int64 = 1024
-                        while (merge_width < 151936) {
+                        while (merge_width < vocabulary_size) {
                             deepx/_merge(order, merge_width, candidates) -> halves:[151936]uint64
                             merge_width = merge_width + merge_width
                             deepx/_merge(halves, merge_width, candidates) -> order

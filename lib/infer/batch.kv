@@ -44,11 +44,13 @@ lib deepx/infer/batch {
         cuda/_h2d(*admission) -> (*schedule)/requests
         deepx/_prefix(*input, (*schedule)/requests, *begin, *page) -> (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages, (*schedule)/remaining
         cuda/_d2h((*schedule)/remaining) -> (*schedule)/waiting
+        lane_count:int64 = 4
+        context_capacity:int64 = 512
         lane:int64 = 0
-        common:int64 = 512
+        context_capacity -> common:int64
         pending:int64 = 0
         active:int64 = 0
-        while (lane < 4) {
+        while (lane < lane_count) {
             if ((*admission)[lane,0] > 0) { (*admission)[lane,1] -> (*schedule)/limits[lane] }
             if ((*owners)[lane] >= 0) {
                 (*schedule)/waiting[lane] -> length:int64
@@ -78,9 +80,11 @@ lib deepx/infer/batch {
         inplace *[4]int64 #owners, inplace *[]int64 #output, inplace *[]int64 #counts, *int64 #finished
     ) {
         compactarray/_numel(*counts) -> width:int64
+        lane_count:int64 = 4
+        vocabulary_size:int64 = 151936
         active:int64 = 0
         lane:int64 = 0
-        while (lane < 4) {
+        while (lane < lane_count) {
             if ((*owners)[lane] >= 0) { active = active + 1 }
             lane = lane + 1
         }
@@ -101,14 +105,14 @@ lib deepx/infer/batch {
         (*schedule)/rounds -> rounds:int64
         iteration:int64 = 0
         while (iteration < available && completed < active) {
-            rows:int64 = 4
+            lane_count -> rows:int64
             if (iteration == 0 || pending > 0) {
                 deepx/_schedule(0) -> (*schedule)/progress, (*schedule)/positions
                 if (pending > 0) {
                     (*schedule)/mixed + 1 -> (*schedule)/mixed
                     rows = rows + pending
                     if (rows > 32) { rows = 32 }
-                    pending = pending - (rows - 4)
+                    pending = pending - (rows - lane_count)
                 }
             }
             deepx/model/forward(*weights/, (*schedule)/sequence, (*schedule)/positions, rows, (*schedule)/pages) -> *cache, (*schedule)/activations/, (*schedule)/scores
@@ -121,7 +125,7 @@ lib deepx/infer/batch {
             if ((*sampling)/sample) {
                         deepx/_rank((*schedule)/scores) -> (*schedule)/ranked
                         merge_width:int64 = 1024
-                        while (merge_width < 151936) {
+                        while (merge_width < vocabulary_size) {
                             deepx/_merge((*schedule)/ranked, merge_width, (*sampling)/maximum) -> (*schedule)/merged
                             merge_width = merge_width + merge_width
                             deepx/_merge((*schedule)/merged, merge_width, (*sampling)/maximum) -> (*schedule)/ranked
@@ -140,7 +144,7 @@ lib deepx/infer/batch {
             rounds = rounds + 1
             iteration = iteration + 1
             lane = 0
-            while (lane < 4) {
+            while (lane < lane_count) {
                 host[lane] -> token:int64
                 if (token >= 0) {
                     (*owners)[lane] -> request:int64
@@ -168,6 +172,9 @@ lib deepx/infer/batch {
         inplace *[4,24,2,512,2,64]float32 #cache, inplace *[]int64 #output, inplace *[]int64 #counts
     ) {
         time/_now() -> started:int64
+        context_capacity:int64 = 512
+        vocabulary_size:int64 = 151936
+        lane_count:int64 = 4
         compactarray/_numel(*prompt) -> total:int64
         compactarray/_numel(*requests) -> slots:int64
         compactarray/_numel(*counts) -> count:int64
@@ -180,7 +187,7 @@ lib deepx/infer/batch {
         while (valid && index < count) {
             (*requests)[index + index] -> length
             (*requests)[index + index + 1] -> limit
-            valid = length > 0 && length <= 512 && limit > 0 && limit <= 513 - length
+            valid = length > 0 && length <= context_capacity && limit > 0 && limit <= context_capacity + 1 - length
             valid = valid && limit <= capacity ÷ count
             requests_total = requests_total + length
             index = index + 1
@@ -189,7 +196,7 @@ lib deepx/infer/batch {
         index = 0
         while (valid && index < total) {
             (*prompt)[index] -> item:int64
-            valid = item >= 0 && item < 151936
+            valid = item >= 0 && item < vocabulary_size
             index = index + 1
         }
         if (valid) {
@@ -204,7 +211,7 @@ lib deepx/infer/batch {
             while (finished_requests < count) {
                 incoming:int64 = 0
                 lane:int64 = 0
-                while (lane < 4) {
+                while (lane < lane_count) {
                     length = 0
                     limit = 0
                     if (owners[lane] < 0 && next < count) {
@@ -225,7 +232,7 @@ lib deepx/infer/batch {
                     begin = begin + incoming
                 }
                 schedule/admissions -> admissions:int64
-                deepx/infer/batch/advance(*weights/, sampling/, 512, false, next < count) -> *cache, schedule/, owners, *output, *counts, done:int64
+                deepx/infer/batch/advance(*weights/, sampling/, context_capacity, false, next < count) -> *cache, schedule/, owners, *output, *counts, done:int64
                 finished_requests = finished_requests + done
             }
             schedule/first -> first:int64
