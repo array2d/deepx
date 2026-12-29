@@ -1,7 +1,11 @@
 lib deepx/train/differentiation {
     def Program/ {
         versions/:'[]char/utf32'int64 = {}
+        storage/:'[int64]'[]char/utf32 = {}
         required/:'[]char/utf32'int64 = {}
+        uses/:'[]char/utf32'int64 = {}
+        operands/:'[int64]'[]char/utf32 = {}
+        count:int64 = 0
         derivatives/:'[]char/utf8'[]char/utf32 = {}
         destinations/:'[]char/utf8'[]char/utf32 = {}
         types/:'[]char/utf8'[]char/utf32 = {}
@@ -60,14 +64,31 @@ lib deepx/train/differentiation {
                 identity = identity + "." + member
                 deepx/train/differentiation/input(identity,kind,argument,destination) -> *program/
             }
+            0 -> (*program)/uses/{identity}
+            (*program)/count -> order:int64
+            identity -> (*program)/operands/{order}
+            order + 1 -> (*program)/count
             argument -> *value
             identity -> *symbol
             return
         }
         version:int64 = (*program)/versions/{slot}
         local:[]char/utf32 = "value" + string/_formatint(version,10)
-        local -> *value
+        (*program)/storage/{version} -> *value
+        (*program)/uses/{local} + 1 -> (*program)/uses/{local}
         local -> *symbol
+    }
+
+    def tensor_target(*[]char/utf32 #symbol, *[]char/utf32 #local, *[]char/utf32 #kind) -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #binding) {
+        if (string/_find(*symbol,"input") == 0) {
+            if ((*program)/uses/{*symbol} == 1) {
+                string/_encode(*symbol) -> key:[]char/utf8
+                (*program)/destinations/{key} -> *binding
+                "" -> (*program)/destinations/{key}
+                return
+            }
+        }
+        *local + ":" + *kind -> *binding
     }
 
     def require(*[]char/utf32 #symbol) -> (inplace *deepx/train/differentiation/Program/ #program) {
@@ -138,6 +159,12 @@ lib deepx/train/differentiation {
         if (string/_len((*program)/result) == 0) {
             "missing primary result" -> *failure
             return
+        }
+        index:int64 = 0
+        while (index < (*program)/count) {
+            (*program)/operands/{index} -> argument:[]char/utf32
+            (*program)/uses/{argument} + 1 -> (*program)/uses/{argument}
+            index = index + 1
         }
         string/_encode((*program)/result) -> result:[]char/utf8
         "*upstream" -> (*program)/derivatives/{result}
@@ -249,6 +276,12 @@ lib deepx/train/differentiation {
         }
         0 -> (*program)/required/{destination}
         *row -> (*program)/versions/{output}
+        0 -> (*program)/uses/{destination}
+        storage:[]char/utf32 = destination
+        if (rectify) {
+            if ((*program)/uses/{left_symbol} == 1) { left -> storage }
+        }
+        storage -> (*program)/storage/{*row}
         string/_encode(destination) -> key:[]char/utf8
         "" -> (*program)/derivatives/{key}
         if (string/_cmp(output,"*[0,1]") == 0) { destination -> (*program)/result }
@@ -265,13 +298,16 @@ lib deepx/train/differentiation {
             input_gradient:[]char/utf32 = "feature" + number
             weight_gradient:[]char/utf32 = "matrix" + number
             bias_gradient:[]char/utf32 = "offset" + number
-            (*program)/reverse = (*program)/reverse + "    deepx/linear_backward(" + left + ", " + right + ", " + upstream + ") -> " + input_gradient + ":[]float64, " + weight_gradient + ":[+]float64, " + bias_gradient + ":[]float64\n"
+            deepx/train/differentiation/tensor_target(left_symbol,input_gradient,"[]float64") -> *program/, features:[]char/utf32
+            deepx/train/differentiation/tensor_target(right_symbol,weight_gradient,"[+]float64") -> *program/, matrix:[]char/utf32
+            deepx/train/differentiation/tensor_target(bias_symbol,bias_gradient,"[]float64") -> *program/, offset:[]char/utf32
+            (*program)/reverse = (*program)/reverse + "    deepx/linear_backward(" + left + ", " + right + ", " + upstream + ") -> " + features + ", " + matrix + ", " + offset + "\n"
             deepx/train/differentiation/contribute(left_symbol,input_gradient,true) -> *program/
             deepx/train/differentiation/contribute(right_symbol,weight_gradient,true) -> *program/
             deepx/train/differentiation/contribute(bias_symbol,bias_gradient,true) -> *program/
         } else if (rectify) {
             1 -> (*program)/required/{destination}
-            (*program)/reverse = (*program)/reverse + "    deepx/relu_backward(" + destination + ", " + upstream + ") -> slope" + number + ":[]float64\n"
+            (*program)/reverse = (*program)/reverse + "    deepx/relu_backward(" + storage + ", " + upstream + ") -> slope" + number + ":[]float64\n"
             deepx/train/differentiation/contribute(left_symbol,"slope" + number,true) -> *program/
         } else {
             slope:[]char/utf32 = "slope" + number
@@ -305,7 +341,10 @@ lib deepx/train/differentiation {
         if (element) { declaration = declaration + "compactarray/_at(" + left + ", " + indices + ")" }
         if (linear) { declaration = "    deepx/linear(" + left + ", " + right + ", " + bias + ") -> " + destination + ":[]float64" }
         if (rectify) {
-            declaration = "    compactarray/_copy(" + left + ") -> " + destination + ":[]float64\n    deepx/relu() -> " + destination
+            declaration = "    deepx/relu() -> " + storage
+            if (string/_cmp(storage,left) != 0) {
+                declaration = "    compactarray/_copy(" + left + ") -> " + storage + ":[]float64\n" + declaration
+            }
         }
         (*program)/declarations = declaration + "\n" + (*program)/declarations
     }
@@ -316,7 +355,9 @@ lib deepx/train/differentiation {
         count:int64 = kvspace/_listlen((*program)/destinations/)
         while (index < count) {
             kvspace/_listat((*program)/destinations/,index) -> key:[]char/utf8
+            index = index + 1
             target:[]char/utf32 = (*program)/destinations/{key}
+            if (string/_len(target) == 0) { continue }
             expression:[]char/utf32 = (*program)/derivatives/{key}
             (*program)/types/{key} -> kind:[]char/utf32
             if (string/_cmp(kind,"float64") == 0) {
@@ -325,7 +366,6 @@ lib deepx/train/differentiation {
                 (*program)/zeros/{key} -> expression
             } else { expression = "compactarray/_copy(" + expression + ")" }
             text = text + "    " + expression + " -> " + target + "\n"
-            index = index + 1
         }
         text -> *body
     }

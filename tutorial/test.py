@@ -202,6 +202,12 @@ def shared(*[2]float64 #input, *[2,2]float64 #weight, *[2]float64 #bias) -> (*[2
     deepx/linear(*input, *weight, *bias) -> hidden:[]float64
     deepx/linear(hidden, *weight, *bias) -> *output
 }
+def reuse(*[2]float64 #input, *[2,2]float64 #weight, *[2]float64 #bias) -> (*[2]float64 #output) {
+    deepx/linear(*input, *weight, *bias) -> hidden:[]float64
+    deepx/linear(hidden, *weight, *bias) -> next:[]float64
+    deepx/relu() -> hidden
+    deepx/linear(next, *weight, hidden) -> *output
+}
 def nested(*tutorial/Sample/ #sample) -> (*float64 #value) {
     (*sample)/weights/hidden_weight[0,0] × (*sample)/weights/output_bias[0] -> *value
 }
@@ -225,7 +231,7 @@ def effect(*float64 #x) -> (*float64 #output) {
         assert transform("install", "def polynomial() -> () { missing() }").startswith("error:")
         assert transform("install", "polynomial(1.0) -> result:float64") == "init"
         differentiate = "deepx/train/differentiate"
-        functions = ("polynomial", "overwrite", "ratio", "broadcast", "gather", "matrix", "shared", "nested", "lookup")
+        functions = ("polynomial", "overwrite", "ratio", "broadcast", "gather", "matrix", "shared", "reuse", "nested", "lookup")
         for name in functions:
             assert transform(differentiate, name) == "derivative/" + name, name
         assert transform(differentiate, "effect") == "error: effect:2:5 .text/[1,0] no derivative for _println"
@@ -238,6 +244,11 @@ def effect(*float64 #x) -> (*float64 #output) {
             assert struct.unpack("<q", data.get("program/" + key)) == (expected,), key
         assert data.get("program/names/@[2]int64:1,0").decode("utf-32le") == "deepx/linear"
         assert data.get("program/types/@[2]int64:1,-2").decode("utf-32le") == "[4,2]float64"
+        data.put("name", ("derivative/" + model + "/forward").encode("utf-32le"), "[]char/utf32")
+        run(store, "inspect", ("name",), ("program/",))
+        rows, = struct.unpack("<q", data.get("program/rows"))
+        calls = [data.get(f"program/names/@[2]int64:{row},0").decode("utf-32le") for row in range(1, rows + 1)]
+        assert calls.count("deepx/linear_backward") == 2 and "compactarray/_copy" not in calls, calls
         definition = inference.Definition(handle, test.space, "/lib/effect/")
         body = definition.get(".src")
         definition.put(".src", body.replace(b"_println(*x)", b"*x + *x -> sum:float64"))
@@ -282,6 +293,8 @@ def check_derivatives(store, data):
     put("bias", [1, 1], (2,))
     put("upstream_pair", [1, 2], (2,))
     verify("shared", ("features", "weight", "bias", "upstream_pair"), [[37, 54], [13, 26, 22, 44], [8, 12]])
+    put("bias", [-6, -9], (2,))
+    verify("reuse", ("features", "weight", "bias", "upstream_pair"), [[205, 298], [27, 84, 40, 124], [44, 66]])
     data.put("index", struct.pack("<q", 1), "int64")
     verify("lookup", ("vector", "matrix", "index", "pair", "seed"),
            [[0, 6, 0], [0, 0, 0, 0, 2, 0], [0, 0]])
