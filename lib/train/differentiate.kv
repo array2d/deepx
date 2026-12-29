@@ -5,6 +5,7 @@ lib deepx/train/differentiation {
         derivatives/:'[]char/utf8'[]char/utf32 = {}
         destinations/:'[]char/utf8'[]char/utf32 = {}
         types/:'[]char/utf8'[]char/utf32 = {}
+        zeros/:'[]char/utf8'[]char/utf32 = {}
         declarations:[]char/utf32 = ""
         reverse:[]char/utf32 = ""
         result:[]char/utf32 = ""
@@ -18,6 +19,16 @@ lib deepx/train/differentiation {
         if (string/_find(type,"/lib/") == 0) {
             string/_slice(type,5,string/_len(type)) -> *kind
         } else { type -> *kind }
+    }
+
+    def input(*[]char/utf32 #identity, *[]char/utf32 #kind, *[]char/utf32 #argument, *[]char/utf32 #destination) -> (inplace *deepx/train/differentiation/Program/ #program) {
+        string/_encode(*identity) -> key:[]char/utf8
+        *kind -> (*program)/types/{key}
+        *destination -> (*program)/destinations/{key}
+        "" -> (*program)/derivatives/{key}
+        if (string/_cmp(*kind,"[]float64") == 0 || string/_cmp(*kind,"[+]float64") == 0) {
+            "deepx/zeros_like(" + *argument + ")" -> (*program)/zeros/{key}
+        } else { "compactarray/_fill(0.0)" -> (*program)/zeros/{key} }
     }
 
     def operand(*map #function, *int64 #row, *int64 #column) -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #value, *[]char/utf32 #symbol) {
@@ -39,12 +50,16 @@ lib deepx/train/differentiation {
                 member:[]char/utf32 = string/_slice(slot,close + 2,string/_len(slot))
                 argument = "(" + argument + ")/" + member
                 destination = "(" + destination + ")/" + member
+                separator:int64 = string/_find(member,"/")
+                while (separator >= 0) {
+                    identity = identity + "." + string/_slice(member,0,separator)
+                    string/_slice(member,separator + 1,string/_len(member)) -> remainder:[]char/utf32
+                    remainder -> member
+                    separator = string/_find(member,"/")
+                }
                 identity = identity + "." + member
+                deepx/train/differentiation/input(identity,kind,argument,destination) -> *program/
             }
-            string/_encode(identity) -> key:[]char/utf8
-            kind -> (*program)/types/{key}
-            destination -> (*program)/destinations/{key}
-            "" -> (*program)/derivatives/{key}
             argument -> *value
             identity -> *symbol
             return
@@ -129,7 +144,6 @@ lib deepx/train/differentiation {
         "" -> *failure
     }
 
-
     def indices(*map #function, *int64 #row) -> (*[]char/utf32 #indices) {
         (*function)/reads/{*row} -> count:int64
         column:int64 = 2
@@ -158,7 +172,7 @@ lib deepx/train/differentiation {
         result:[]char/utf32 = previous
         if (string/_find(previous,"scatter") != 0) {
             result = "scatter" + *number
-            source:[]char/utf32 = "compactarray/_fill(0.0)"
+            (*program)/zeros/{key} -> source:[]char/utf32
             if (string/_len(previous) > 0) { source = "compactarray/_copy(" + previous + ")" }
             (*program)/types/{key} -> kind:[]char/utf32
             (*program)/reverse = (*program)/reverse + "    " + source + " -> " + result + ":" + kind + "\n"
@@ -215,8 +229,8 @@ lib deepx/train/differentiation {
             (*function)/types/{source} -> array_type:[]char/utf32
             (*function)/names/{source} -> array_name:[]char/utf32
             deepx/train/differentiation/indices(*function/,*row) -> indices
-            if (string/_find(array_name,"*[0,-") != 0 || string/_find(array_type,"]float64") < 2 || string/_find(array_type,"[+]") == 0 || string/_len(indices) == 0) {
-                ".text/[" + number + ",0] expected a fixed float64 array and constant or parameter indices" -> *failure
+            if (string/_find(array_name,"*[0,-") != 0 || string/_find(array_type,"]float64") < 1 || string/_len(indices) == 0) {
+                ".text/[" + number + ",0] expected a float64 array and constant or parameter indices" -> *failure
                 return
             }
         }
@@ -308,7 +322,7 @@ lib deepx/train/differentiation {
             if (string/_cmp(kind,"float64") == 0) {
                 if (string/_len(expression) == 0) { expression = "0.0" }
             } else if (string/_len(expression) == 0) {
-                expression = "compactarray/_fill(0.0)"
+                (*program)/zeros/{key} -> expression
             } else { expression = "compactarray/_copy(" + expression + ")" }
             text = text + "    " + expression + " -> " + target + "\n"
             index = index + 1
@@ -357,10 +371,7 @@ lib deepx/train {
             inputs = inputs + "*" + kind + " #input" + number + ", "
             if (!discrete) {
                 if (!group) {
-                    string/_encode("input" + number) -> key:[]char/utf8
-                    "*gradient" + number -> program/destinations/{key}
-                    kind -> program/types/{key}
-                    "" -> program/derivatives/{key}
+                    deepx/train/differentiation/input("input" + number,kind,"*input" + number,"*gradient" + number) -> program/
                 }
                 if (string/_len(outputs) > 0) { outputs = outputs + ", " }
                 outputs = outputs + "*" + kind + " #gradient" + number

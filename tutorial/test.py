@@ -189,6 +189,12 @@ def shared(*[2]float64 #input, *[2,2]float64 #weight, *[2]float64 #bias) -> (*[2
     deepx/linear(*input, *weight, *bias) -> hidden:[]float64
     deepx/linear(hidden, *weight, *bias) -> *output
 }
+def nested(*tutorial/Sample/ #sample) -> (*float64 #value) {
+    (*sample)/weights/hidden_weight[0,0] × (*sample)/weights/output_bias[0] -> *value
+}
+def lookup(*[]float64 #vector, *[+]float64 #matrix, *int64 #position, *[]float64 #unused) -> (*float64 #value) {
+    (*vector)[*position] × (*matrix)[1,*position] + (*vector)[1] -> *value
+}
 def effect(*float64 #x) -> (*float64 #output) {
     _println(*x)
     *x -> *output
@@ -206,7 +212,8 @@ def effect(*float64 #x) -> (*float64 #output) {
         assert transform("install", "def polynomial() -> () { missing() }").startswith("error:")
         assert transform("install", "polynomial(1.0) -> result:float64") == "init"
         differentiate = "deepx/train/differentiate"
-        for name in ("polynomial", "overwrite", "ratio", "broadcast", "gather", "matrix", "shared"):
+        functions = ("polynomial", "overwrite", "ratio", "broadcast", "gather", "matrix", "shared", "nested", "lookup")
+        for name in functions:
             assert transform(differentiate, name) == "derivative/" + name, name
         assert transform(differentiate, "effect") == "error: effect:2:5 .text/[1,0] no derivative for _println"
         for name in ("missing", "kvlang/_layout"):
@@ -223,7 +230,7 @@ def effect(*float64 #x) -> (*float64 #output) {
         definition.put(".src", body.replace(b"_println(*x)", b"*x + *x -> sum:float64"))
         assert ".src does not match .param or .text" in transform(differentiate, "effect")
         definition.put(".src", body)
-    print("PASS generated seven ordinary backward functions before any sample, rejecting effects and inconsistent definitions", flush=True)
+    print(f"PASS generated {len(functions)} backward functions before any sample, rejecting effects and inconsistent definitions", flush=True)
 
 
 def check_derivatives(store, data):
@@ -262,7 +269,14 @@ def check_derivatives(store, data):
     put("bias", [1, 1], (2,))
     put("upstream_pair", [1, 2], (2,))
     verify("shared", ("features", "weight", "bias", "upstream_pair"), [[37, 54], [13, 26, 22, 44], [8, 12]])
-    print("PASS scalar derivatives, overwritten values, broadcast, repeated indices and shared parameters", flush=True)
+    data.put("index", struct.pack("<q", 1), "int64")
+    verify("lookup", ("vector", "matrix", "index", "pair", "seed"),
+           [[0, 6, 0], [0, 0, 0, 0, 2, 0], [0, 0]])
+    run(store, "tutorial/sample", writes=("nested_input/",))
+    run(store, "derivative/nested", ("nested_input/", "seed"), ("nested_gradient/",))
+    assert struct.unpack("<8d", data.get("nested_gradient/weights/hidden_weight")) == (0.5, 0, 0, 0, 0, 0, 0, 0)
+    assert struct.unpack("<d", data.get("nested_gradient/weights/output_bias")) == (1.0,)
+    print("PASS scalar derivatives, overwritten values, broadcast, dynamic shapes, repeated indices and nested weights", flush=True)
 
 
 def check_gradients(store, data, pytorch):

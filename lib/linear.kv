@@ -67,6 +67,26 @@ lib deepx {
         }
     }
 
+    def zeros_like(*[+]float64 #source) -> (*[+]float64 #zeros) {
+        compactarray/_shape(*source) -> shape:[]int64
+        compactarray/_numel(shape) -> rank:int64
+        if (rank < 1 || rank > 2) { return }
+        compactarray/_copy(*source) -> *zeros
+        row:int64 = 0
+        while (row < shape[0]) {
+            if (rank == 1) {
+                0.0 -> (*zeros)[row]
+            } else {
+                column:int64 = 0
+                while (column < shape[1]) {
+                    0.0 -> (*zeros)[row,column]
+                    column = column + 1
+                }
+            }
+            row = row + 1
+        }
+    }
+
     def accumulate(*[+]float64 #previous, *[+]float64 #contribution) -> (*[+]float64 #gradient) {
         compactarray/_shape(*previous) -> shape:[]int64
         compactarray/_shape(*contribution) -> other:[]int64
