@@ -200,6 +200,32 @@ lib deepx/models/qwen3 {
 
 DeepSeek-R1-0528-Qwen3-8B 使用 YaRN。它与 Qwen3-8B 的张量形状一致，位置编码不同。发布读写码时，按模型配置给旋转频率分段插值，注意力缩放取 `attn_factor × (1 + 0.1 × ln(factor))`。本模型的 `factor` 为 4，缩放结果为 1。
 
+### 模型发布后如何定位一次调用
+
+以 RTX 2060 上的 Qwen3-0.6B 单路会话 `interrupted` 为例。下表按 KVSpace 路径升序排列，列出运行时可查的部分键。
+
+| 路径 | 内容 |
+| --- | --- |
+| `/lib/deepx/models/qwen3/forward/.param/[0,-1]` | 第一个读参，绑定调用者的 `Weights/` 组 |
+| `/lib/deepx/models/qwen3/forward/.src` | 按本次发布的形状确定类型后，交给 layout 的函数原文 |
+| `/lib/deepx/models/qwen3/forward/.text/[0,0]` | 解释执行的指令表头 |
+| `/lib/qwen3/_embedding/.isa` | 当前目标 `gpu/nvidia/turing/sm_75` |
+| `/lib/qwen3/_embedding/.src/cuda/embedding.cu` | 读写码的 CUDA 源码 |
+| `/lib/qwen3/_embedding/gpu/sm_75` | 编译后的设备二进制 |
+| `/sessions/interrupted/cache` | 该会话的显存键值缓存 |
+| `/source/embedding` | KVSpace 主存中的词嵌入权重 |
+| `/weights/embedding` | 上传后由 holder 持有的显存张量 |
+
+`[0,-1]` 和 `[0,0]` 是 `[2]int32` 路径段的显示形式。严格文本路径分别写成 `@[2]int32:0,-1` 和 `@[2]int32:0,0`。CPU 与显存中的两份权重具有相同的 `langtype`，存储位置和生命周期各自独立。
+
+执行进程可以在生成中途暂停并退出。在 KVLang 仓库中把 `store` 设为发布时得到的 KVSpace 地址，再检查权重和会话的显存分配。检查通过后，宿主可以用原 `vid` 接手会话。
+
+```bash
+bin/kvlang holder "$store" --check /weights/embedding /sessions/interrupted/cache
+```
+
+持有显存的 holder 必须保持运行。如果它已退出，新的 holder 无法恢复旧分配。此时要放弃旧线程、释放会话和权重，再从 `/source/` 重新上传。
+
 ## 常驻推理服务的端到端对照
 
 在同一块 RTX 2060 上常驻 [deepx-infer 的 Rust 服务](https://github.com/array2d/deepx-infer/tree/6dfcbe5333f95f7354af9961ff5d55a5886c4eb2) 和 KVLang 实验服务，交替请求本机的 `/v1/completions`。两端收到相同的整数词元，采用贪心解码，关闭提示复用。单路输入从 1 到 43 的逗号分隔数字，共 162 个词元。四路的起始数字分别为 1、2、3、4，各输入 43 个数，每路生成 128 个词元。两端的返回文本、词元数及结束原因一致。
@@ -225,6 +251,10 @@ DeepSeek-R1-0528-Qwen3-8B 使用 YaRN。它与 Qwen3-8B 的张量形状一致，
 | DeepSeek-R1-Distill-Llama-8B | 291 | 8 | 128256 | 8,532,934,656 |
 
 Qwen-7B 沿用 Qwen2 的层结构，保留注意力偏置，门投影和上投影分别绑定。Llama 没有这项偏置，`_project` 也少一个读参。
+
+在 RTX 2060 上，以 CPU 上独立执行相同量化的 Transformers 为参照，Qwen-7B 的 236 个生成位置、Llama-8B 的 237 个生成位置逐个相同。deepx-infer 的装载器目前不接受这两套分片。
+
+量化会影响预测。另取八种提示，固定每一步的输入前缀，与未量化的原始权重比较，Qwen-7B 有 85/85 个位置选择相同，Llama-8B 有 82/85 个。两者首词分数排名前五的词元集合分别重合 39/40 和 38/40。
 
 ## 用 KVLang 表达 Llama 的前向计算
 
