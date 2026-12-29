@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 
-deepx = Path(__file__).resolve().parents[1]
+deepx = Path(__file__).resolve().parents[2] / "lib"
 project = deepx.parents[1] / "kvlang"
 sys.path.insert(0, str(project))
 sample = (1.0, -2.0, 1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 2.0, -1.0, 0.0, 1.0, 0.0, -1.0, 1.0, -1.0, 2.0, 3.0, 0.5)
@@ -5781,11 +5781,11 @@ def main(directory):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Publish and run DeepX through KVLang. With no model, check the TileLang MLP.",
         epilog="""Publish in an unused directory on the CUDA host, then keep holder running.
-  python3 lib/infer/%(prog)s --model "$weights" --compile-cpu --publish "$directory"
+  python3 rwkernel/tool/%(prog)s --model "$weights" --compile-cpu --publish "$directory"
   ../kvlang/bin/kvlang holder "shm://$directory/space"
 
 In another shell, set weights and directory to the same paths.
-  model=(python3 lib/infer/%(prog)s --model "$weights" --store "shm://$directory/space")
+  model=(python3 rwkernel/tool/%(prog)s --model "$weights" --store "shm://$directory/space")
   "${model[@]}" --load-weights
   "${model[@]}" --session city --prompt 'The capital of France is' --new-tokens 12
   "${model[@]}" --session city --release-session
