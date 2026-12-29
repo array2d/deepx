@@ -6,6 +6,30 @@ lib deepx/model/mlp {
         output_bias:[1]float64
     }
 
+    def locate(*[]char/utf8 #path) -> (*map #tensors) {
+        safetensors/_tensor(*path) -> *tensors/
+    }
+
+    def read_tensor(*[]char/utf8 #path, *map #tensor) -> (*[+]float64 #values) {
+        string/_encode((*tensor)/dtype) -> dtype:[]char/utf32
+        string/_cmp(dtype, "F64") -> order:int64
+        compactarray/_numel((*tensor)/shape) -> rank:int64
+        if (order != 0 || rank < 1 || rank > 2) { return }
+        networld/fs/_read(*path, (*tensor)/offset, (*tensor)/length) -> bytes:[]uint8
+        compactarray/_reinterpret(bytes) -> flat:[+]float64
+        if (rank == 2) {
+            compactarray/_reshape((*tensor)/shape[0], (*tensor)/shape[1]) -> flat
+        }
+        compactarray/_copy(flat) -> *values
+    }
+
+    def load(*[]char/utf8 #path, *map #tensors) -> (*deepx/model/mlp/Weights/ #weights) {
+        deepx/model/mlp/read_tensor(*path, (*tensors)/hidden_weight/) -> (*weights)/hidden_weight
+        deepx/model/mlp/read_tensor(*path, (*tensors)/hidden_bias/) -> (*weights)/hidden_bias
+        deepx/model/mlp/read_tensor(*path, (*tensors)/output_weight/) -> (*weights)/output_weight
+        deepx/model/mlp/read_tensor(*path, (*tensors)/output_bias/) -> (*weights)/output_bias
+    }
+
     def upload(*deepx/model/mlp/Weights/ #host) -> (*deepx/model/mlp/Weights/ #device) {
         cuda/_h2d((*host)/hidden_weight) -> (*device)/hidden_weight
         cuda/_h2d((*host)/hidden_bias) -> (*device)/hidden_bias

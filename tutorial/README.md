@@ -26,7 +26,8 @@ space="shm://$directory/library"
 tools=../kvlang/bin
 kernels=../kvlang/rwkernel
 "$tools/kvlanglayout" rwkernel "$space" clang \
-  "$kernels"/{_copy,_println,compactarray/{_at,_set,_fill,_copy,_numel}}.c
+  "$kernels"/{_copy,_println,compactarray/{_at,_set,_fill,_copy,_numel,_reinterpret,_reshape},networld/fs/_read,string/{_encode,_cmp}}.c \
+  lib/safetensors/_tensor.c
 for source in lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward,03-train}.kv
 do
   "$tools/kvlanglayout" "$source" "$space" >/dev/null
@@ -35,6 +36,8 @@ done
 "$tools/kvlang" run "$space" /lib/tutorial/backward
 "$tools/kvlang" run "$space" /lib/tutorial/train
 ```
+
+也可以从 Safetensors 文件加载权重。[加载器](../lib/model/mlp/loader.kv)的 `locate` 在宿主读取文件头，把类型、形状、偏移与长度写入键组。`load` 按索引读取四个 `F64` 张量，分别为 `hidden_weight[4,2]`、`hidden_bias[4]`、`output_weight[1,4]`、`output_bias[1]`。矩阵的两个维度都要匹配。将结果键组传给前向函数即可。
 
 ## 01 前向
 
@@ -104,6 +107,7 @@ python3 -B rwkernel/tool/tilelang_forward.py --publish "$directory/mlp"
 
 - `--cuda` 需要第四课的环境、NumPy 和 PyTorch，验证跨进程恢复和 260 组前向结果。
 - `--layouts` 需要构建 `rwkernelcuda`，检查[语言模型布局](05-inference.md#先检查布局)，无需显卡和权重。
+- `--nvprof /usr/local/cuda-12.6/bin/nvprof` 在支持该工具的 GPU 上运行第四课并核对设备记录。一次分层预测上传 5 个数组共 152 字节，依次启动两个线性变换和中间的激活，下载 8 字节的预测值。
 - `--pytorch` 用 PyTorch 的 CPU 自动求导独立计算 65 组参考结果，逐项核对预测、损失、1,105 个参数梯度及更新。参考梯度只用于比较。
 - `--v9` 需要另行构建 `v9`，检查编译产物、复跑前三课并对比整条损失曲线。
 

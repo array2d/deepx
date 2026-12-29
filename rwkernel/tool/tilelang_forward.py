@@ -88,6 +88,15 @@ def layout(store, interface, testing):
             "rwkernel/struct/_new.c",
             "rwkernel/compactarray/_at.c",
             "rwkernel/compactarray/_fill.c",
+            "rwkernel/compactarray/_numel.c",
+            "rwkernel/compactarray/_copy.c",
+            "rwkernel/compactarray/_set.c",
+            "rwkernel/compactarray/_reinterpret.c",
+            "rwkernel/compactarray/_reshape.c",
+            "rwkernel/networld/fs/_read.c",
+            "rwkernel/string/_encode.c",
+            "rwkernel/string/_cmp.c",
+            deepx / "safetensors/_tensor.c",
             "rwkernel/cuda/_h2d.c",
             "rwkernel/cuda/_d2h.c",
         ],
@@ -114,7 +123,8 @@ def layout(store, interface, testing):
         if status:
             raise ValueError(message.value.decode())
     model = deepx / "model/mlp"
-    files = (deepx / "linear.kv", model / "loader.kv", model / "forward.kv", tutorial / "mlp.kv", tutorial / "04-cuda.kv")
+    files = (deepx / "linear.kv", model / "loader.kv", deepx / "train/loss.kv", model / "forward.kv",
+             tutorial / "mlp.kv", tutorial / "04-cuda.kv")
     sources = [path.read_bytes() for path in files]
     if testing:
         sources.append(caller().encode())
@@ -363,7 +373,7 @@ def verify_handoff(store, profiler):
     command = [runner, "run", store, "/lib/tutorial/cuda_forward"]
     identifier = None
     for steps, expected in [
-        (14, {"[CUDA memcpy HtoD]": 5}),
+        (15, {"[CUDA memcpy HtoD]": 5}),
         (5, {"_linear2x4": 1}),
         (3, {"_relu4": 1}),
         (3, {"_linear4x1": 1}),
@@ -2965,7 +2975,7 @@ def place_model(library, layout_only, report=None):
     subprocess.run(command, check=True, stdout=report)
 
 
-def verify_transfers(library, name, trace, reads, identifier):
+def device_activities(trace):
     import sqlite3
     from contextlib import closing
 
@@ -2978,6 +2988,11 @@ def verify_transfers(library, name, trace, reads, identifier):
             )
         )
         assert data.execute("SELECT count(*) FROM CUPTI_ACTIVITY_KIND_MEMCPY2").fetchone() == (0,)
+    return transfers, activities
+
+
+def verify_transfers(library, name, trace, reads, identifier):
+    transfers, activities = device_activities(trace)
     upload, download = 1, 2
     if name == "upload":
         import numpy as np

@@ -1,7 +1,9 @@
 import argparse
 from contextlib import contextmanager
+import ctypes
 from dataclasses import replace
 from itertools import product
+import json
 from math import isclose
 from pathlib import Path
 import struct
@@ -34,8 +36,10 @@ def run(store, function, reads=(), writes=()):
 def prepare(store):
     command = tools / "kvlanglayout"
     kernels = ("_copy", "_println", "compactarray/_at", "compactarray/_set", "compactarray/_fill",
-               "compactarray/_copy", "compactarray/_numel")
-    subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels)], check=True)
+               "compactarray/_copy", "compactarray/_numel", "compactarray/_reinterpret", "compactarray/_reshape",
+               "networld/fs/_read", "string/_encode", "string/_cmp")
+    subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
+                    project / "lib/safetensors/_tensor.c"], check=True)
     sources = ("lib/linear", "lib/model/mlp/loader", "lib/model/mlp/forward", "lib/train/loss", "lib/train/optimizer",
                "lib/model/mlp/backward", "tutorial/mlp", "tutorial/01-forward", "tutorial/02-backward", "tutorial/03-train")
     for source in sources:
@@ -55,6 +59,40 @@ def connection(store):
 
 def check_close(actual, expected):
     assert isclose(actual, expected, abs_tol=2e-8, rel_tol=2e-8), (actual, expected)
+
+
+def load_sample(store, data, shape=(4, 2), element="F64"):
+    run(store, "tutorial/sample", writes=("sample/",))
+    payload = bytearray()
+    metadata = {}
+    for field, dimensions in zip(fields, (shape, (4,), (1, 4), (1,))):
+        offset = len(payload)
+        payload.extend(data.get("sample/weights/" + field))
+        metadata[field] = dict(dtype=element, shape=dimensions, data_offsets=[offset, len(payload)])
+    header = json.dumps(metadata).encode()
+    header += b" " * (-len(header) % 8)
+    with tempfile.NamedTemporaryFile() as source:
+        source.write(struct.pack("<Q", len(header)) + header + payload)
+        source.flush()
+        data.put("path", source.name.encode())
+        run(store, model + "/locate", ("path",), ("index/",))
+        run(store, model + "/load", ("path", "index/"), ("loaded/",))
+
+
+def check_loader(store, data):
+    load_sample(store, data)
+    for field in fields:
+        assert data.get("loaded/" + field) == data.get("sample/weights/" + field)
+    run(store, model + "/forward_cpu", ("loaded/", "sample/input"), ("prediction", "activation"))
+    assert struct.unpack("<d", data.get("prediction")) == (10.5,)
+    for settings in (dict(shape=(2, 4)), dict(element="I64")):
+        try:
+            load_sample(store, data, **settings)
+        except RuntimeError as error:
+            assert model + "/read_tensor" in str(error), error
+        else:
+            raise AssertionError(settings)
+    print("PASS Safetensors weights, transposed shape and wrong element type rejected", flush=True)
 
 
 def compare_pytorch(data, step):
@@ -144,6 +182,35 @@ def check_gradients(store, data, pytorch):
         compare_pytorch(data, step)
 
 
+def check_resume(store, data, expected):
+    def weights():
+        return tuple(data.get("sample/weights/" + key) for key in fields)
+
+    def train(interrupt):
+        run(store, "tutorial/sample", writes=("sample/",))
+        inputs = ("sample/input", "sample/target", "rate")
+        outputs = ("sample/weights/", "step_loss")
+        history = []
+        for step in range(8):
+            if interrupt and step == 3:
+                previous = weights()
+                bindings = ["--read=/test/" + key for key in inputs] + ["--write=/test/" + key for key in outputs]
+                identifier = test.execute(store, "/lib/" + model + "/train", steps=16, bindings=bindings)
+                while weights() == previous:
+                    test.execute(store, identifier, steps=16)
+                assert weights()[-1] == previous[-1]
+                assert test.execute(store, identifier) == []
+            else:
+                run(store, model + "/train", inputs, outputs)
+            loss, = struct.unpack("<d", data.get("step_loss"))
+            check_close(loss, expected[step])
+            history.append((loss, weights()))
+        return history
+
+    assert train(False) == train(True)
+    print("PASS interrupted after a partial parameter update, eight identical losses and weight snapshots", flush=True)
+
+
 def check_lessons(store, pytorch):
     assert run(store, "tutorial/forward") == [[10.5]]
     assert run(store, "tutorial/backward") == [
@@ -157,9 +224,41 @@ def check_lessons(store, pytorch):
     check_close(prediction, 2.1673321936169243)
     with connection(store) as handle:
         test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
-        check_gradients(store, inference.Definition(handle, test.space, "/test/"), pytorch)
+        data = inference.Definition(handle, test.space, "/test/")
+        check_loader(store, data)
+        check_gradients(store, data, pytorch)
+        data.put("rate", struct.pack("<d", 0.005), "float64")
+        check_resume(store, data, losses)
     print(f"PASS 01–03, 272 numerical gradients, ReLU at zero, 289 updates, loss {losses[0]} -> {losses[-1]}", flush=True)
     return losses
+
+
+def check_cuda(profiler):
+    with tempfile.TemporaryDirectory() as directory:
+        store = f"shm://{directory}/library"
+        target = test.cuda_target()
+        interface = ctypes.CDLL(str(kvlang / f"lib/libkvlanglayout.{test.extension}"))
+        inference.layout(store.encode(), interface, True)
+        with connection(store) as handle:
+            kernels = inference.publish_operators(store.encode(), handle, test.space, target)
+            inference.verify_operators(store.encode(), handle, kernels, target, profiler)
+            test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
+            data = inference.Definition(handle, test.space, "/test/")
+            load_sample(store, data)
+            command = [tools / "kvlang", "run", store, "/lib/tutorial/cuda_predict", "--read=/test/loaded/",
+                       "--read=/test/sample/input", "--write=/test/prediction"]
+            trace = Path(directory) / "prediction"
+            if profiler:
+                command = [profiler, "--export-profile", trace, *command]
+            with test.holder(store):
+                subprocess.run(command, check=True, timeout=60)
+            assert struct.unpack("<d", data.get("prediction")) == (10.5,)
+            if profiler:
+                transfers, activities = inference.device_activities(trace)
+                assert sorted(transfers) == sorted([(1, 16), (1, 64), (1, 32), (1, 32), (1, 8), (2, 8)]), transfers
+                assert activities == {"_linear2x4": 1, "_relu4": 1, "_linear4x1": 1}, activities
+                print(f"PASS {activities}, 152 bytes uploaded, 8 bytes downloaded")
+            print("PASS Safetensors to CUDA, prediction 10.5", flush=True)
 
 
 def check_inference_layout(geometry):
@@ -200,9 +299,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--v9", action="store_true")
     parser.add_argument("--cuda", action="store_true")
+    parser.add_argument("--nvprof", type=Path)
     parser.add_argument("--pytorch", action="store_true")
     parser.add_argument("--layouts", action="store_true")
     options = parser.parse_args()
+    if options.cuda or options.nvprof:
+        check_cuda(options.nvprof)
     with tempfile.TemporaryDirectory() as directory:
         store = f"shm://{directory}/library"
         prepare(store)
@@ -215,8 +317,6 @@ def main():
             for name in ("_relu", "train/_half_squared_error", "train/_gradient_descent"):
                 assert f"/lib/deepx/{name}/cpu/" in result.stdout, result.stderr
             assert check_lessons(store, options.pytorch) == expected
-    if options.cuda:
-        subprocess.run([sys.executable, "-B", project / "rwkernel/tool/tilelang_forward.py"], check=True)
     if options.layouts:
         check_inference_layouts()
 
