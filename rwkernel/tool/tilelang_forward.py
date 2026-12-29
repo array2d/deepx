@@ -159,14 +159,12 @@ def relu(name, width):
     return compute
 
 
-def compile_operator(definition, name, factory, dimensions, outputs, directory, architecture):
+def lower_operator(name, factory, dimensions, outputs, architecture):
     import tilelang
 
     target = tilelang.tvm.target.Target({"kind": "cuda", "arch": architecture})
-    root = Path(tilelang.__file__).parent
     arguments = (f"_{name}", *dimensions[0], *([outputs] if factory is linear else []))
     python = inspect.getsource(factory) + f"\nprogram = {factory.__name__}{arguments!r}\n"
-    definition.put(f".src/tilelang/{name}.py", python.encode())
     function = factory(*arguments)
     lowered = tilelang.lower(function, target=target)
     (device,) = lowered.device_mod.functions.values()
@@ -174,34 +172,7 @@ def compile_operator(definition, name, factory, dimensions, outputs, directory, 
     actual = [slot.name for slot in device.params]
     if actual != expected:
         raise ValueError(f"{name} device parameters {actual} differ from the declared order {expected}")
-    cuda = lowered.kernel_source
-    key = f".src/cuda/{name}.cu"
-    definition.put(key, cuda.encode())
-    source = directory / f"{name}.cu"
-    assembly = directory / f"{name}.ptx"
-    binary = directory / f"{name}.cubin"
-    source.write_bytes(definition.get(key))
-    subprocess.run(
-        [
-            "nvcc",
-            "--ptx",
-            "-arch=" + architecture.replace("sm_", "compute_"),
-            "-std=c++17",
-            "-O3",
-            "-diag-suppress=20012",
-            "-I",
-            root / "src",
-            "-I",
-            root / "3rdparty/cutlass/include",
-            source,
-            "-o",
-            assembly,
-        ],
-        check=True,
-    )
-    subprocess.run(["ptxas", "-arch=" + architecture, assembly, "-o", binary], check=True)
-    print(f"_{name}: {assembly.stat().st_size} bytes PTX -> {binary.stat().st_size} bytes cubin", flush=True)
-    return binary.read_bytes()
+    return python.encode(), lowered.kernel_source
 
 
 def space_interface(extension):
@@ -240,7 +211,7 @@ class Anchor(ctypes.Structure):
 
 text_strict = 4
 header_size = 16
-language, architecture_tag, signature_tag, source_times, publication = 1, 3, 4, 5, 9
+language = 1
 
 
 class Definition:
@@ -263,10 +234,9 @@ class Definition:
         address = self.library.kvspaceXvalueInProcessAddress(self.space) + offset.value
         return ctypes.string_at(address + header_size, ctypes.c_uint64.from_address(address).value)
 
-    def put(self, key, body, language_type="[]char/utf8", attributes=()):
+    def put(self, key, body, language_type="[]char/utf8"):
         path = key.encode()
-        fields = [(language, language_type.encode()), *attributes]
-        metadata = b"".join(struct.pack("<BH", tag, len(data)) + data for tag, data in fields)
+        metadata = struct.pack("<BH", language, len(language_type)) + language_type.encode()
         offset = ctypes.c_uint64()
         check(
             self.library.kvspaceRealloc(
@@ -278,31 +248,32 @@ class Definition:
         ctypes.memmove(address, body + metadata, len(body) + len(metadata))
 
 
-def publish(space, library, target, name, factory, dimensions, outputs, directory):
+def publish_operators(store, space, library, target):
+    import tilelang
+
+    root = Path(tilelang.__file__).parent
     architecture = target.path.decode().split("/")[-1]
-    symbol = f"deepx/slots/_{name}"
-    definition = Definition(space, library, f"/lib/{symbol}/")
-    for key in (b".src/", b".src/tilelang/", b".src/cuda/", b".implementation/", b".implementation/cuda/", b"gpu/"):
-        check(library.kvspaceMakeIndex(space, key, len(key), definition.anchor, text_strict), key)
-    binary = compile_operator(definition, name, factory, dimensions, outputs, directory, architecture)
-    timestamp = struct.pack("<q", time.time_ns())
-    definition.put(".implementation/cuda/compiler", b"nvcc")
-    definition.put(".implementation/cuda/target", b"compute")
-    definition.put(".implementation/cuda/‥ctime", timestamp, "int64")
-    for column, shape in [(-index, shape) for index, shape in enumerate(dimensions, 1)] + [(1, (outputs,))]:
-        if definition.get(f".param/@[2]int32:0,{column}") != b"\0" + array_type(shape).encode() + b"\0":
-            raise ValueError(f"wrong declaration for {symbol} at {column}")
-    signature = struct.pack("<HHB", len(dimensions), 1, 0) + bytes([229] * len(dimensions) + [227])
-    dependency = timestamp + symbol.encode() + target.implementation + b"\0"
-    metadata = [
-        (architecture_tag, target.architecture),
-        (signature_tag, signature),
-        (source_times, dependency),
-        (publication, timestamp),
-    ]
-    definition.put(target.path.decode(), binary, f"[{len(binary)}]uint8", metadata)
-    definition.put(".isa", target.architecture)
-    return definition, timestamp
+    declarations = []
+    sources = {}
+    for name, factory, dimensions, outputs in operators():
+        python, cuda = lower_operator(name, factory, dimensions, outputs, architecture)
+        reads = list(map(array_type, dimensions))
+        declarations.append(operation_source("deepx/slots", name, reads, [array_type((outputs,))], cuda))
+        sources[name] = python
+    subprocess.run([project / "bin/kvlanglayout", "/dev/stdin", store], input="".join(declarations), text=True, check=True)
+    definitions = {}
+    for name, python in sources.items():
+        definition = Definition(space, library, f"/lib/deepx/slots/_{name}/")
+        directory = b".src/tilelang/"
+        check(library.kvspaceMakeIndex(space, directory, len(directory), definition.anchor, text_strict), directory)
+        definition.put(f".src/tilelang/{name}.py", python)
+        definitions[name] = definition, definition.get(".implementation/cuda/‥ctime")
+    subprocess.run(
+        [project / "bin/rwkernelcuda", "publish", store, f"-I{root}/src", f"-I{root}/3rdparty/cutlass/include",
+         *(f"/lib/deepx/slots/_{name}" for name in sources)],
+        check=True,
+    )
+    return definitions
 
 
 def verify(runtime, engine, definitions, submit):
@@ -1337,9 +1308,7 @@ def decoder_operations(geometry):
     return operations
 
 
-def operation_source(family, operations, operator, source):
-    reads, writes, _, _ = operations[operator]
-
+def operation_source(family, operator, reads, writes, source):
     def signature(types, direction):
         return ", ".join(f"{kind} #{direction}{index}" for index, kind in enumerate(types))
 
@@ -1416,7 +1385,7 @@ enum {{
 
     def kernel(name, parameters, body, helpers=""):
         source = constants + helpers + f'extern "C" __global__ void _{name}({parameters}) {{\n{body}\n}}\n'
-        declarations.append(operation_source("dflash2", operations, name, source))
+        declarations.append(operation_source("dflash2", name, *operations[name][:2], source))
 
     kernel(
         "initialize",
@@ -1942,7 +1911,7 @@ __device__ __forceinline__ int coordinate(Positions positions, int row) {
 
     def kernel(name, parameters, body, helpers=""):
         source = constants + helpers + f'extern "C" __global__ void _{name}({parameters}) {{\n{body}\n}}\n'
-        definitions.append(operation_source(geometry.family, operations, name, source))
+        definitions.append(operation_source(geometry.family, name, *operations[name][:2], source))
 
     precision, dot = weight_math(geometry.quantized)
     if lanes == 1:
@@ -2961,13 +2930,12 @@ def previous_runtime(repository, directory, prompts, records, geometry):
         print("deepx-infer matched", sum(len(data["generated"]) for data in records.values()), "tokens", flush=True)
 
 
-def place_model(library, temporary, layout_only):
-    from tutorial.cuda import test
-
+def place_model(library, layout_only):
+    layout_command = project / "bin/kvlanglayout"
     geometry = library.geometry
     family = geometry.family
     subprocess.run(
-        [test.layout, "rwkernel", library.connection, "clang", *sorted((project / "rwkernel").rglob("_*.c")), *sorted(deepx.rglob("_*.c"))],
+        [layout_command, "rwkernel", library.connection, "clang", *sorted((project / "rwkernel").rglob("_*.c")), *sorted(deepx.rglob("_*.c"))],
         check=True,
         stdout=subprocess.DEVNULL,
     )
@@ -2979,17 +2947,17 @@ def place_model(library, temporary, layout_only):
     programs.append(geometry.specialize())
     for program in programs:
         subprocess.run(
-            [test.layout, "/dev/stdin", library.connection],
+            [layout_command, "/dev/stdin", library.connection],
             input=program,
             text=True,
             check=True,
             stdout=subprocess.DEVNULL,
         )
-    target = None if layout_only else test.cuda_target()
+    command = [project / "bin/rwkernelcuda", "check" if layout_only else "publish", library.connection]
     for namespace, operators in operations.items():
         for name, (_, _, blocks, threads) in operators.items():
-            definition = test.Definition(library.handle, namespace + "/_" + name)
-            definition.publish(target, temporary, (blocks, 1, 1, threads, 1, 1, 0))
+            command.extend([f"/lib/{namespace}/_{name}", f"--launch={blocks},1,1,{threads},1,1,0"])
+    subprocess.run(command, check=True)
 
 
 def verify_transfers(library, name, trace, reads, identifier):
@@ -5329,7 +5297,7 @@ def model_identity(directory, draft=None):
     return digest.digest()
 
 
-def decoder_experiment(arguments, store, temporary):
+def decoder_experiment(arguments, store):
     from tutorial.cuda import test
 
     geometry = (
@@ -5382,7 +5350,7 @@ def decoder_experiment(arguments, store, temporary):
                 result = client_request(library, arguments, send_line)
             print(json.dumps(result, ensure_ascii=False))
             return
-        place_model(library, temporary, arguments.layout_only or arguments.check_weights)
+        place_model(library, arguments.layout_only or arguments.check_weights)
         if arguments.compile_cpu:
             subprocess.run(
                 [
@@ -5989,13 +5957,12 @@ The host reads tokenizer and model configuration locally. The execution process 
         parser.error("--steps requires --prompt, --batch or --resume and a positive count")
     if arguments.deepx_infer and not arguments.model:
         parser.error("--deepx-infer requires --model")
-    temporary = Path(directory)
-    database = arguments.publish.resolve() if arguments.publish else temporary
+    database = arguments.publish.resolve() if arguments.publish else Path(directory)
     if arguments.publish:
         database.mkdir()
     store = arguments.store or f"shm://{database}/space"
     if arguments.model is not None:
-        return decoder_experiment(arguments, store, temporary)
+        return decoder_experiment(arguments, store)
     store = store.encode()
     extension = "dylib" if sys.platform == "darwin" else "so"
     interface = ctypes.CDLL(str(project / f"lib/libkvlanglayout.{extension}"))
@@ -6028,10 +5995,8 @@ The host reads tokenizer and model configuration locally. The execution process 
         raise RuntimeError("kvlangLayoutOpenLibrary failed")
     runtime = Runtime(space)
     try:
-        operators_by_name = {}
-        for operator in operators():
-            name = operator[0]
-            operators_by_name[name] = publish(space, library, target, *operator, temporary)
+        operators_by_name = publish_operators(store, space, library, target)
+        for name in operators_by_name:
             artifact = f"/lib/deepx/slots/_{name}/{target.path.decode()}"
             check(engine.loadrwkernel(ctypes.byref(runtime), artifact.encode()), artifact)
         with holder(store.decode()):

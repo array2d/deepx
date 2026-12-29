@@ -21,7 +21,7 @@ deepx/linear4x1(activated, (*weights)/output_weight, (*weights)/output_bias) -> 
 | 层次 | 组件 | 负责的规则 |
 | --- | --- | --- |
 | 1 | [KVSpace](https://github.com/array2d/kvspace) | 用带类型的路径统一寻址，管理分配和外部资源的生命周期。显存由对应的资源提供方分配与回收。 |
-| 2 | [KVLang](https://github.com/array2d/kvlang) | 定义语法、读写权限、参数轴和执行栈。layout 登记源码与签名，v9 融合可证明等价的 CPU 计算，runtimec3 解释普通函数并向目标架构发射读写码。 |
+| 2 | [KVLang](https://github.com/array2d/kvlang) | 定义语法、读写权限、参数轴和执行栈。layout 登记源码与签名，v9 融合可证明等价的 CPU 计算，[`rwkernelcuda`](https://github.com/array2d/kvlang/blob/feat/676/tool/publish.c) 委托 nvcc 编译并发布 CUDA 读写码，runtimec3 解释普通函数并向目标架构发射读写码。 |
 | 3 | DeepX | 定义张量的数学含义、共享层、模型、权重加载、会话、采样、梯度和优化算法。 |
 
 同一个张量在 KVSpace 中由键标识。[kvlangxvalue](https://github.com/array2d/kvlangxvalue) 规定值的二进制布局。KVLang 用 `compactarray` 表达稠密数组，`langtype` 记录形状和元素类型。DeepX 决定这组数值在一次计算中充当权重、激活值还是梯度。
@@ -40,7 +40,7 @@ KVLang 保存虚拟线程的栈与指令位置。DeepX 保存会话历史、注�
 并列检出 DeepX、KVLang 的 `feat/676` 分支和 KVSpace `v0.3.47`。按 KVLang 的 `deps.json` 准备依赖，使用支持 `_Float16` 的 C 编译器。在 DeepX 根目录执行以下命令，构建时注册本仓库的 C 读写码。
 
 ```sh
-make -C ../kvlang runtimec3 KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECTORIES="$PWD/lib"
+make -C ../kvlang rwkernelcuda KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECTORIES="$PWD/lib"
 ```
 
 ### 用 CPU 训练感知机
@@ -74,7 +74,7 @@ python3 -B rwkernel/tool/tilelang_forward.py --model qwen3 --layout-only
 python3 -B rwkernel/tool/tilelang_forward.py --model "$weights" --check-weights
 ```
 
-在 CUDA 主机上构建时加 `KVLANG_CUDA=ON`。安装 TileLang 和 PyTorch 后，不带参数运行[实验工具](rwkernel/tool/tilelang_forward.py)可验证感知机前向。`--help` 列出权重发布、显存持有、会话和服务命令。`--compile-cpu` 需要在构建命令中增加 `v9` 目标。
+在 CUDA 主机上构建时加 `KVLANG_CUDA=ON`。TileLang 将计算降为 CUDA 源码，布局器将实现和参数写入 KVSpace，`rwkernelcuda` 编译、验证后发布到对应架构路径。安装 TileLang 和 PyTorch 后，不带参数运行[实验工具](rwkernel/tool/tilelang_forward.py)可验证感知机前向。`--help` 列出权重发布、显存持有、会话和服务命令。`--compile-cpu` 需要在构建命令中增加 `v9` 目标。
 
 ## 实现进度
 
