@@ -1,4 +1,12 @@
 lib deepx/model/qwen2 {
+    def locate(*[]char/utf8 #path) -> (*map #tensors) {
+        safetensors/_tensor(*path) -> *tensors/
+    }
+
+    def quantize(*[+]uint16 #values) -> (*[+]uint8 #blocks) {
+        quantization/_q8_0(*values) -> *blocks
+    }
+
     def Weights/ {
         embedding:[151936,896]uint16
         scales:[49,896]uint16

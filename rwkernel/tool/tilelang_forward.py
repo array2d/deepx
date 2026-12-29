@@ -427,6 +427,7 @@ from typing import Optional
 @dataclass(frozen=True)
 class DFlash2:
     directory: Path
+    family = "dflash2"
 
     def validate(self):
         settings = json.loads((self.directory / "config.json").read_text())
@@ -790,16 +791,18 @@ class DecoderGeometry:
         forward = forward.replace(reference.scores, self.scores)
         forward = forward.replace(f"*rows, {reference.layers})", f"*rows, {self.layers})")
 
-        def field(match):
-            return match[1] + ":" + self.types[match[1]]
-
-        loader = re.sub(r"(?m)^        (\w+):\[[\d,]+\]\w+$", lambda match: "        " + field(match), loader)
+        declaration, fields = loader.split("    def Weights/ {\n")
+        fields, upload = fields.split("    }\n", 1)
+        roles = re.findall(r"(?m)^        (\w+):", fields)
+        if roles != list(reference.parameters):
+            raise ValueError(f"weight roles in {model} differ from its layout")
+        roles = list(self.parameters)
+        fields = "".join(f"        {name}:{self.types[name]}\n" for name in roles)
         if self.quantized and not reference.quantized:
-            loader = loader.replace("        expansion:", f"        gate:{self.types['gate']}\n        expansion:")
-            loader = loader.replace("        cuda/_h2d((*source)/expansion)", "        cuda/_h2d((*source)/gate) -> (*weights)/gate\n        cuda/_h2d((*source)/expansion)")
+            upload = upload.replace("        cuda/_h2d((*source)/expansion)", "        cuda/_h2d((*source)/gate) -> (*weights)/gate\n        cuda/_h2d((*source)/expansion)")
         if reference.tied and not self.tied:
-            loader = loader.replace("\n    }", f"\n        classifier:{self.types['classifier']}\n    }}", 1)
-            loader = loader.replace("\n    }\n}", "\n        cuda/_h2d((*source)/classifier) -> (*weights)/classifier\n    }\n}")
+            upload = upload.replace("\n    }\n}", "\n        cuda/_h2d((*source)/classifier) -> (*weights)/classifier\n    }\n}")
+        loader = declaration + "    def Weights/ {\n" + fields + "    }\n" + upload
 
         attention, feed, transformer = [(deepx / name).read_text() for name in ("attention.kv", "feedforward.kv", "transformer.kv")]
         if self.quantized:
@@ -947,13 +950,8 @@ def geometry_for(directory):
     return model_shape
 
 
-def quantized_tensors(directory):
-    import gguf
-
-    (path,) = directory.glob("*Q8_0.gguf")
-    reader = gguf.GGUFReader(path)
-    model = geometry_for(directory)
-    fields = {
+def gguf_fields(model):
+    return {
         "general.architecture": model.family,
         "qwen3.block_count": model.layers,
         "qwen3.embedding_length": model.hidden,
@@ -963,57 +961,6 @@ def quantized_tensors(directory):
         "qwen3.attention.key_length": model.width,
         "qwen3.rope.freq_base": model.theta,
     }
-    for name, value in fields.items():
-        if reader.fields[name].contents() != value:
-            raise ValueError(f"GGUF disagrees with model configuration at {name}")
-    return {tensor.name: tensor for tensor in reader.tensors}
-
-
-def pack_quantized(handle, directory, geometry):
-    import numpy as np
-
-    tensors = quantized_tensors(directory)
-    parameters = geometry.parameters
-    expected = {name for group in parameters.values() for name, shape in group}
-    if expected != set(tensors):
-        raise ValueError("Qwen3 GGUF tensor names do not match")
-    total = 0
-    for role, plan in parameters.items():
-        shape = geometry.shapes[role]
-        element = geometry.element(role)
-        datatype = "Q8_0" if element == "uint8" else "F32"
-        elements = math.prod(shape)
-        for name, expected_shape in plan:
-            tensor = tensors[name]
-            if (
-                tuple(tensor.shape[::-1]) != expected_shape
-                or tensor.tensor_type.name != datatype
-                or tensor.data.dtype != np.dtype(element)
-            ):
-                raise ValueError(name)
-        buffer = allocate(handle, "/source/" + role, geometry.types[role], element, elements)
-        offset = 0
-        for name, _ in plan:
-            data = tensors[name].data.reshape(-1)
-            buffer[offset : offset + data.size] = data
-            offset += data.size
-        assert offset == elements
-        total += buffer.nbytes
-    print("packed", len(expected), "Q8_0 and float32 tensors in", len(parameters), "keys,", total, "bytes", flush=True)
-
-
-def pack_weights(handle, directory, geometry):
-    import numpy as np
-
-    allocate(handle, "/source/", f"/lib/deepx/model/{geometry.family}/Weights/", np.uint8, 0)
-    if geometry.draft:
-        allocate(handle, "/source/draft/", "/lib/deepx/model/dflash2/Weights/", np.uint8, 0)
-    if geometry.family == "qwen3":
-        pack_quantized(handle, directory, geometry)
-    else:
-        pack_words(handle, directory, geometry, "/source/")
-    if geometry.draft:
-        pack_words(handle, geometry.draft.directory, geometry.draft, "/source/draft/")
 
 
 published_shards = {
@@ -1045,76 +992,121 @@ def verify_shards(directory, filenames):
             raise ValueError(f"{directory / name} SHA-256 {digest.hexdigest()} differs from {checksum}")
 
 
-def word_sources(directory, parameters):
-    import numpy as np
-    from safetensors import safe_open
-
-    shapes = {name: shape for role in parameters.values() for name, shape in role}
+def checkpoint_files(directory, geometry, names):
+    if geometry.family == "qwen3":
+        (path,) = directory.glob("*Q8_0.gguf")
+        return [(path, names)]
     index = directory / "model.safetensors.index.json"
-    files = json.loads(index.read_text())["weight_map"] if index.is_file() else dict.fromkeys(shapes, "model.safetensors")
-    if files.keys() != shapes.keys():
+    mapping = json.loads(index.read_text())["weight_map"] if index.is_file() else dict.fromkeys(names, "model.safetensors")
+    if mapping.keys() != names:
         raise ValueError(f"unexpected tensor names in {directory}")
-    filenames = sorted(set(files.values()))
+    filenames = sorted(set(mapping.values()))
     for filename in filenames:
         if Path(filename).name != filename or not filename.endswith(".safetensors"):
             raise ValueError(f"invalid tensor shard {filename}")
     verify_shards(directory, filenames)
-    sources = {}
-    for filename in filenames:
-        path = directory / filename
-        with safe_open(path, framework="numpy") as tensors:
-            if set(tensors.keys()) != {name for name, source in files.items() if source == filename}:
-                raise ValueError(f"tensor index differs from {filename}")
-            for name in tensors.keys():
-                tensor = tensors.get_slice(name)
-                if tensor.get_dtype() != "BF16" or tuple(tensor.get_shape()) != shapes[name]:
-                    raise ValueError(name)
-        with path.open("rb") as stream:
-            length = struct.unpack("<Q", stream.read(8))[0]
-            locations = json.loads(stream.read(length))
-        source = np.memmap(path, dtype="<u2", mode="r", offset=8 + length)
-        for name in locations.keys() - {"__metadata__"}:
-            start, end = locations[name]["data_offsets"]
-            sources[name] = source[start // 2 : end // 2]
-    return sources
+    return [(directory / filename, {name for name in names if mapping[name] == filename}) for filename in filenames]
 
 
-def packed_blocks(words):
-    import gguf
+def checkpoint_arrays(library, directory, geometry):
+    import numpy as np
+    from tutorial.cuda import test
+
+    expected = {}
+    for role, plan in geometry.parameters.items():
+        datatype = "BF16"
+        if geometry.family == "qwen3":
+            datatype = "Q8_0" if geometry.element(role) == "uint8" else "F32"
+        for name, shape in plan:
+            expected[name] = datatype, shape
+
+    arrays = {}
+    for path, names in checkpoint_files(directory, geometry, expected.keys()):
+        encoded = os.fsencode(path)
+        allocate(library.handle, "/loading/path", "[]char/utf8", np.uint8, len(encoded))[:] = np.frombuffer(encoded, np.uint8)
+        writes = ["/loading/tensors/"]
+        if geometry.family == "qwen3":
+            writes.append("/loading/metadata/")
+        start(library, f"deepx/model/{geometry.family}/locate", ["/loading/path"], writes)
+        if geometry.family == "qwen3":
+            metadata = Definition(library.handle, test.space, "/loading/metadata/")
+            for key, value in gguf_fields(geometry).items():
+                element = "<f" if key.endswith("freq_base") else "<I"
+                data = metadata.get(key)
+                actual = data.decode() if isinstance(value, str) else struct.unpack(element, data)[0]
+                if actual != value:
+                    raise ValueError(f"GGUF disagrees with model configuration at {key}")
+        if set(members(library, "/loading/tensors/")) != {name + "/" for name in names}:
+            raise ValueError(f"index differs from {path}")
+        file = np.memmap(path, mode="r", dtype=np.uint8)
+        for name in names:
+            record = Definition(library.handle, test.space, f"/loading/tensors/{name}/")
+            datatype = record.get("dtype").decode()
+            shape = tuple(np.frombuffer(record.get("shape"), dtype="<i8"))
+            if (datatype, shape) != expected[name]:
+                raise ValueError(f"unexpected dtype or shape for {name}: {datatype} {shape}")
+            offset = int.from_bytes(record.get("offset"), "little")
+            size = int.from_bytes(record.get("length"), "little")
+            arrays[name] = file[offset : offset + size].view({"BF16": "<u2", "Q8_0": "u1", "F32": "<f4"}[datatype])
+    return arrays
+
+
+def quantize(library, family, words, destination):
+    import numpy as np
+    from tutorial.cuda import test
+
+    position = 0
+    for begin in range(0, words.size, 1 << 23):
+        chunk = words[begin : begin + (1 << 23)]
+        allocate(library.handle, "/loading/values", f"[{chunk.size}]uint16", np.uint16, chunk.size)[:] = chunk
+        start(library, f"deepx/model/{family}/quantize", ["/loading/values"], ["/loading/blocks"])
+        key = b"/loading/blocks"
+        address = test.address_of(library.handle, key, len(key), None, test.text_strict)
+        length = ctypes.c_uint64.from_address(address).value
+        destination[position : position + length] = np.ctypeslib.as_array(
+            (ctypes.c_uint8 * length).from_address(address + test.header_size)
+        )
+        position += length
+    return position
+
+
+def pack_model(library, directory, geometry, prefix):
     import numpy as np
 
-    for start in range(0, len(words), 1 << 22):
-        values = (words[start : start + (1 << 22)].astype(np.uint32) << 16).view(np.float32).reshape(-1, 32)
-        scale = (np.abs(values).max(axis=1) / 127).astype(np.float16)
-        values[scale == 0] = 0
-        yield gguf.quants.Q8_0.quantize_blocks(values).reshape(-1)
-
-
-def pack_words(handle, directory, geometry, prefix):
-    import numpy as np
-
-    parameters = geometry.parameters
-    sources = word_sources(directory, parameters)
+    arrays = checkpoint_arrays(library, directory, geometry)
+    allocate(library.handle, prefix, f"/lib/deepx/model/{geometry.family}/Weights/", np.uint8, 0)
     total = 0
-    for role, plan in parameters.items():
-        words = math.prod(geometry.shapes[role])
+    for role, plan in geometry.parameters.items():
         kind = geometry.element(role)
-        buffer = allocate(handle, prefix + role, geometry.types[role], kind, words)
+        buffer = allocate(library.handle, prefix + role, geometry.types[role], kind, math.prod(geometry.shapes[role]))
         position = 0
         for name, _ in plan:
-            values = sources[name]
-            if kind == "uint8":
-                for block in packed_blocks(values):
-                    buffer[position : position + block.size] = block
-                    position += block.size
+            values = arrays[name]
+            if values.dtype == np.uint16 and kind == "uint8":
+                position += quantize(library, geometry.family, values, buffer[position:])
             else:
-                if kind == "float32":
+                if values.dtype == np.uint16 and kind == "float32":
                     values = (values.astype(np.uint32) << 16).view(np.float32)
                 buffer[position : position + values.size] = values
                 position += values.size
-        assert position == words
+        if position != buffer.size:
+            raise ValueError(f"{role}: packed {position} elements, expected {buffer.size}")
         total += buffer.nbytes
-    print("packed", len(sources), "BF16 source tensors in", len(parameters), "keys,", total, "bytes", flush=True)
+    print("packed", len(arrays), "tensors in", len(geometry.parameters), "keys,", total, "bytes", flush=True)
+
+
+def pack_weights(library, directory):
+    from tutorial.cuda import test
+
+    geometry = library.geometry
+    with test.execution_channel(library.connection) as submit:
+        loader = replace(library, submit=submit)
+        try:
+            pack_model(loader, directory, geometry, "/source/")
+            if geometry.draft:
+                pack_model(loader, geometry.draft.directory, geometry.draft, "/source/draft/")
+        finally:
+            drop_session(library.handle, "/loading/")
 
 
 def allocate(handle, key, datatype, dtype, elements):
@@ -2789,7 +2781,8 @@ def quantized_network(directory):
     configuration._attn_implementation = "eager"
     with init_empty_weights():
         network = Qwen3ForCausalLM(configuration)
-    tensors = quantized_tensors(directory)
+    (path,) = directory.glob("*Q8_0.gguf")
+    tensors = {tensor.name: tensor for tensor in gguf.GGUFReader(path).tensors}
     names = gguf.get_tensor_name_map(gguf.MODEL_ARCH.QWEN3, configuration.num_hidden_layers)
     state = {}
     for name in network.state_dict():
@@ -3157,7 +3150,8 @@ def release_thread(library, identifier):
 def start(library, name, reads, writes, steps=0, profiler=None, observe=None):
     from tutorial.cuda import test
 
-    entry = f"deepx/model/{library.geometry.family}/upload" if name == "upload" else library.geometry.inference + "/" + name
+    entry = name if "/" in name else library.geometry.inference + "/" + name
+    name = entry.rsplit("/", 1)[-1]
     started = time.perf_counter()
     if library.submit is not None and not steps and not profiler:
         identifier = bound_thread(library, entry, reads, writes)
@@ -3200,14 +3194,14 @@ def upload_weights(library, profiler=None):
     roles = library.geometry.uploads
     sources = ["/source/"]
     destinations = library.geometry.bindings()
-    start(library, "upload", sources, destinations, profiler=profiler)
+    start(library, f"deepx/model/{library.geometry.family}/upload", sources, destinations, profiler=profiler)
     scalar_input(library.handle, "/weights/ready", len(roles))
 
 
 def prepare_weights(library, directory, profiler):
     from tutorial.cuda import test
 
-    pack_weights(library.handle, directory, library.geometry)
+    pack_weights(library, directory)
     upload_weights(library, profiler)
     allocations = {}
     for role in library.geometry.uploads:
@@ -5364,7 +5358,7 @@ def decoder_experiment(arguments, store, temporary):
         if arguments.publish:
             import numpy as np
 
-            pack_weights(handle, arguments.model, geometry)
+            pack_weights(library, arguments.model)
             identity = model_identity(arguments.model, geometry.draft)
             allocate(handle, "/source/identity", f"[{len(identity)}]uint8", np.uint8, len(identity))[:] = np.frombuffer(
                 identity, dtype=np.uint8

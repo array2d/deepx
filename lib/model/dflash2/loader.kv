@@ -1,4 +1,8 @@
 lib deepx/model/dflash2 {
+    def locate(*[]char/utf8 #path) -> (*map #tensors) {
+        safetensors/_tensor(*path) -> *tensors/
+    }
+
     def Weights/ {
         fusion:[4096,20480]uint16
         scales:[12,4096]uint16

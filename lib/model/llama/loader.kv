@@ -1,4 +1,12 @@
 lib deepx/model/llama {
+    def locate(*[]char/utf8 #path) -> (*map #tensors) {
+        safetensors/_tensor(*path) -> *tensors/
+    }
+
+    def quantize(*[+]uint16 #values) -> (*[+]uint8 #blocks) {
+        quantization/_q8_0(*values) -> *blocks
+    }
+
     def Weights/ {
         embedding:[128256,128,34]uint8
         scales:[65,4096]float32

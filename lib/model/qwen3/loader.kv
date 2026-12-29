@@ -1,4 +1,8 @@
 lib deepx/model/qwen3 {
+    def locate(*[]char/utf8 #path) -> (*map #tensors, *map #metadata) {
+        gguf/_tensor(*path) -> *tensors/, *metadata/
+    }
+
     def Weights/ {
         embedding:[151936,32,34]uint8
         scales:[57,1024]float32
