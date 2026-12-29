@@ -43,6 +43,28 @@ KVLang 保存虚拟线程的栈与指令位置。DeepX 保存会话历史、注�
 make -C ../kvlang runtimec3 KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECTORIES="$PWD/lib"
 ```
 
+### 用 CPU 训练感知机
+
+[示例](example/mlp.kv)对一个样本连续更新 8 次。训练时，前向函数把激活值交给[反向函数](lib/model/mlp/backward.kv)。预测时，同一个输出位填 `_`。[损失函数](lib/train/loss.kv)给出误差平方的一半和对预测值的导数。反向函数先算完全部梯度，再用[梯度下降](lib/train/optimizer.kv)更新原来的 `weights/`。
+
+在 Bash 或 Zsh 里运行，训练只需要 KVLang 的布局器和执行器。
+
+```sh
+directory=$(mktemp -d)
+space="shm://$directory/library"
+tools=../kvlang/bin
+kernels=../kvlang/rwkernel
+"$tools/kvlanglayout" rwkernel "$space" clang \
+  "$kernels"/{_copy,_println,struct/_new,compactarray/{_at,_set,_fill,_copy,_numel},cuda/{_h2d,_d2h}}.c
+for source in lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer}.kv lib/model/mlp/backward.kv example/mlp.kv
+do
+  "$tools/kvlanglayout" "$source" "$space"
+done
+"$tools/kvlang" run "$space" /lib/train_mlp
+```
+
+首行和末行分别是训练前后的预测值，中间 8 行是步号和更新前的损失。目标为 `1.5`，预测从 `10.5` 降至约 `2.16733`，损失从 `40.5` 降至约 `0.22267`。这组数据用于验证反向传播和更新顺序。
+
 ### 验证语言模型
 
 在 CPU 上检查 Qwen3 的布局无需模型权重。第二条命令用 NumPy、gguf 和 safetensors 对照本地模型，其中 `weights` 指向含配置与权重的目录。
@@ -56,6 +78,6 @@ python3 -B rwkernel/tool/tilelang_forward.py --model "$weights" --check-weights
 
 ## 实现进度
 
-现有模型已验证前向和推理。训练、自动微分和一致性检查点是后续目标。Python 用于测试、数值对照和 TileLang。现有实验工具还承担部分模型特化、CUDA 代码生成、权重组织与服务调度，仍依赖 KVLang 的教程工具。这些职责正逐步迁回对应的库和宿主。
+感知机已支持手写反向传播。语言模型目前覆盖前向和推理。自动微分和一致性检查点仍是后续目标。Python 用于测试、数值对照和 TileLang。现有实验工具还承担部分模型特化、CUDA 代码生成、权重组织与服务调度，仍依赖 KVLang 的教程工具。这些职责正逐步迁回对应的库和宿主。
 
 [历史实现](oldhreo/README.md)

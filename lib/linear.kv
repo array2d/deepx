@@ -1,4 +1,30 @@
 lib deepx {
+    def linear(*[]float64 #input, *[+]float64 #weight, *[]float64 #bias) -> (*[]float64 #output) {
+        compactarray/_numel(*input) -> columns:int64
+        compactarray/_numel(*bias) -> rows:int64
+        compactarray/_copy(*bias) -> *output
+        row:int64 = 0
+        while (row < rows) {
+            value:float64 = (*bias)[row]
+            column:int64 = 0
+            while (column < columns) {
+                value = value + (*weight)[row,column] × (*input)[column]
+                column = column + 1
+            }
+            value -> (*output)[row]
+            row = row + 1
+        }
+    }
+
+    def relu() -> (inplace *[]float64 #values) {
+        compactarray/_numel(*values) -> count:int64
+        index:int64 = 0
+        while (index < count) {
+            if ((*values)[index] < 0.0) { 0.0 -> (*values)[index] }
+            index = index + 1
+        }
+    }
+
     def linear2x4(*[2]float64 #input, *[4,2]float64 #weight, *[4]float64 #bias) -> (*[4]float64 #output) {
         deepx/slots/_linear2x4(*input, *weight, *bias) -> *output
     }

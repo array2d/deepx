@@ -1,0 +1,18 @@
+def train_mlp() -> () {
+    weights/:deepx/model/mlp/Weights/ = {}
+    compactarray/_fill(1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 2.0, -1.0) -> weights/hidden_weight
+    compactarray/_fill(0.0, 1.0, 0.0, -1.0) -> weights/hidden_bias
+    compactarray/_fill(1.0, -1.0, 2.0, 3.0) -> weights/output_weight
+    compactarray/_fill(0.5) -> weights/output_bias
+    input:[2]float64 = [1.0, -2.0]
+    deepx/model/mlp/forward_cpu(weights/, input) -> prediction:[1]float64, _
+    _println(prediction[0])
+    step:int64 = 0
+    while (step < 8) {
+        deepx/model/mlp/train(input, 1.5, 0.005) -> weights/, loss:float64
+        _println(step, loss)
+        step = step + 1
+    }
+    deepx/model/mlp/forward_cpu(weights/, input) -> prediction, _
+    _println(prediction[0])
+}
