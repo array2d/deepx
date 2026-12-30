@@ -558,7 +558,7 @@ def verify_width(store, width, gpu):
     def layout(source):
         subprocess.run([command, "/dev/stdin", store], input=source, text=True, check=True, stdout=subprocess.DEVNULL)
 
-    layout(f"lib {model} {{\n    def Weights/ {{\n{weights}\n    }}\n}}")
+    layout(f"lib {model}/ {{\n    def Weights/ {{\n{weights}\n    }}\n}}")
     for source in ("lib/linear.kv", "lib/model/mlp/forward.kv"):
         subprocess.run([command, project / source, store], check=True, stdout=subprocess.DEVNULL)
     interface = ctypes.CDLL(str(kvlang / f"lib/libkvlanglayout.{test.extension}"))

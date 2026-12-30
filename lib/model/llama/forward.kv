@@ -1,4 +1,4 @@
-lib deepx/model/llama {
+lib deepx/model/llama/ {
     def project(
         *deepx/model/llama/Weights/ #weights, *int64 #layer, *int64 #position, *int64 #rows
     ) -> (inplace *[32,2,512,8,128]float32 #cache, inplace *deepx/transformer/ #state) {

@@ -1,4 +1,4 @@
-lib deepx/model/qwen3 {
+lib deepx/model/qwen3/ {
     def project(
         *deepx/model/qwen3/Weights/ #weights, *int64 #layer, *int64 #position, *int64 #rows
     ) -> (inplace *[28,2,512,8,128]float32 #cache, inplace *deepx/transformer/ #state) {

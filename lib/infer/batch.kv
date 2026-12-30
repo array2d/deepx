@@ -1,4 +1,4 @@
-lib deepx/infer/batch {
+lib deepx/infer/batch/ {
     def inspect_cache(*[4,24,2,512,2,64]float32 #cache) -> (*[4,24,2,512,2,64]float32 #snapshot) {
         cuda/_d2h(*cache) -> *snapshot
     }

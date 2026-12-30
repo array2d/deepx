@@ -1,4 +1,4 @@
-lib deepx/train/differentiation {
+lib deepx/train/differentiation/ {
     def Program/ {
         versions/:'[]char/utf32'int64 = {}
         storage/:'[int64]'[]char/utf32 = {}
@@ -371,7 +371,7 @@ lib deepx/train/differentiation {
     }
 }
 
-lib deepx/train {
+lib deepx/train/ {
     def differentiate(*[]char/utf32 #function) -> (*[]char/utf32 #backward) {
         kvlang/_function(*function) -> original/:map
         original/error -> error:[]char/utf32

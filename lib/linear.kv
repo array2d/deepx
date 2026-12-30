@@ -1,4 +1,4 @@
-lib deepx {
+lib deepx/ {
     def linear(*[]float64 #input, *[+]float64 #weight, *[]float64 #bias) -> (*[]float64 #output) {
         ndarray/_numel(*input) -> columns:int64
         ndarray/_numel(*bias) -> rows:int64

@@ -1,4 +1,4 @@
-lib deepx/infer {
+lib deepx/infer/ {
     def initialize() -> (*[24,2,512,2,64]float32 #cache, *[512]int64 #history, *int64 #position, *[512,896]float32 #representations) {
         deepx/_initialize() -> *cache, *representations
         ndarray/_fill() -> *history

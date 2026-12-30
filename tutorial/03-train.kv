@@ -1,4 +1,4 @@
-lib tutorial {
+lib tutorial/ {
     def update_from_prediction(*[2]float64 #input, *float64 #target, *float64 #rate, *[1]float64 #prediction) -> (inplace *deepx/model/mlp/Weights/ #weights, *float64 #loss) {
         deepx/train/half_squared_error((*prediction)[0], *target) -> *loss
         derivative/deepx/train/half_squared_error((*prediction)[0], *target, 1.0) -> slope:float64, target_gradient:float64

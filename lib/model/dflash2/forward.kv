@@ -1,4 +1,4 @@
-lib deepx/model/dflash2 {
+lib deepx/model/dflash2/ {
     def start(*bool #replay, *int64 #cost, *int64 #limit) -> (*bool #enabled, *int64 #proposed, *int64 #accepted) {
         !*replay && *cost > 0 && *limit > 8 -> *enabled
         0 -> *proposed

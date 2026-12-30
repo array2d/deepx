@@ -1,4 +1,4 @@
-lib deepx/model/llama {
+lib deepx/model/llama/ {
     def locate(*[]char/utf8 #path) -> (*map #tensors) {
         safetensors/_tensor(*path) -> *tensors/
     }
