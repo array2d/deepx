@@ -39,12 +39,12 @@ def prepare(store):
     with tempfile.TemporaryDirectory() as directory:
         invalid = Path(directory) / tensor.name
         invalid.write_bytes(tensor.read_bytes().replace(b"\n", b" on gpu/nvidia\n", 1))
-        rejected = subprocess.run([command, "rwkernel", store, "clang", invalid], capture_output=True)
+        rejected = subprocess.run([tools / "rwkernellayout", store, "clang", invalid], capture_output=True)
         assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"unsupported c" in rejected.stderr, rejected
     kernels = ("_copy", "_println", "ndarray/_at", "ndarray/_set", "ndarray/_fill",
                "ndarray/_copy", "ndarray/_numel", "ndarray/_shape", "ndarray/_reinterpret", "ndarray/_reshape",
                "networld/fs/_read", "string/_encode", "string/_cmp", "struct/_new")
-    subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
+    subprocess.run([tools / "rwkernellayout", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
                     tensor], check=True)
     with connection(store) as handle:
         definition = test.Definition(handle, "safetensors/_tensor")
@@ -59,7 +59,7 @@ def prepare_differentiation(store):
     command = tools / "kvlanglayout"
     kernels = ("string/_len", "string/_formatint", "string/_find", "string/_concat", "string/_slice", "map/_new",
                "kvspace/_listlen", "kvspace/_listat", "kvlang/_resolvekey", "kvlang/_function", "kvlang/_layout")
-    subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels)],
+    subprocess.run([tools / "rwkernellayout", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels)],
                    check=True)
     subprocess.run([command, project / "lib/train/differentiate.kv", store], check=True, stdout=subprocess.DEVNULL)
 
@@ -627,7 +627,7 @@ def check_widths(gpu):
             store = f"shm://{directory}/library"
             kernels = ("_copy", "struct/_new", "ndarray/_at", "ndarray/_set", "ndarray/_numel", "ndarray/_shape",
                        "ndarray/_copy", "ndarray/_fill", "string/_encode", "string/_cmp", "cuda/_h2d", "cuda/_d2h")
-            subprocess.run([tools / "kvlanglayout", "rwkernel", store, "clang",
+            subprocess.run([tools / "rwkernellayout", store, "clang",
                             *(kvlang / "rwkernel" / (name + ".c") for name in kernels)], check=True)
             sources.add(verify_width(store, width, gpu))
     assert len(sources) == 1

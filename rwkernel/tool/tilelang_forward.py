@@ -263,8 +263,7 @@ def layout(store, interface, testing):
     command = project / "bin/kvlanglayout"
     subprocess.run(
         [
-            command,
-            "rwkernel",
+            project / "bin/rwkernellayout",
             store,
             "clang",
             "rwkernel/_copy.c",
@@ -3210,7 +3209,7 @@ def place_model(library, layout_only, report=None):
     geometry = library.geometry
     family = geometry.family
     subprocess.run(
-        [layout_command, "rwkernel", library.connection, "clang", *sorted((project / "rwkernel").rglob("_*.c")), *sorted(deepx.rglob("_*.c"))],
+        [project / "bin/rwkernellayout", library.connection, "clang", *sorted((project / "rwkernel").rglob("_*.c")), *sorted(deepx.rglob("_*.c"))],
         check=True,
         stdout=subprocess.DEVNULL,
     )

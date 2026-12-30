@@ -18,14 +18,14 @@
 make -C ../kvlang runtimec3 KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECTORIES="$PWD/lib"
 ```
 
-前三课只用 CPU。先登记读写码和普通函数，再运行 `tutorial/differentiate` 生成反向函数。layout 会检查调用目标，所以第三课要在生成成功后登记。三个数值示例各自从初始样本开始。
+前三课只用 CPU。先登记读写码和普通函数，再运行 `tutorial/differentiate` 生成反向函数。kvlanglayout 会检查调用目标，所以第三课要在生成成功后登记。三个数值示例各自从初始样本开始。
 
 ```bash
 directory=$(mktemp -d)
 space="shm://$directory/library"
 tools=../kvlang/bin
 kernels=../kvlang/rwkernel
-"$tools/kvlanglayout" rwkernel "$space" clang \
+"$tools/rwkernellayout" "$space" clang \
   "$kernels"/{_copy,_println,ndarray/{_at,_set,_fill,_copy,_numel,_shape,_reinterpret,_reshape},networld/fs/_read}.c \
   "$kernels"/{string/{_encode,_cmp,_len,_formatint,_find,_concat,_slice},struct/_new,map/_new,kvspace/{_listlen,_listat},kvlang/{_resolvekey,_function,_layout}}.c \
   lib/safetensors/_tensor.c
@@ -118,7 +118,7 @@ python3 -B rwkernel/tool/tilelang_forward.py --publish "$directory/mlp"
 ../kvlang/bin/kvlang holder "shm://$directory/mlp/space"
 ```
 
-发布时 TileLang 生成 CUDA 源码，layout 登记源码和参数，`rwkernelcuda` 委托 `nvcc` 编译并验证。终端二也进入 DeepX 根目录，执行 `read -r store`，粘贴终端一 `holder ready` 后面的完整地址并回车。
+TileLang 根据模型形状生成 CUDA 源码。`rwkernelcuda` 委托 `nvcc` 编译并验证已登记的读写码。终端二也进入 DeepX 根目录，执行 `read -r store`，粘贴终端一 `holder ready` 后面的完整地址并回车。
 
 ```bash
 ../kvlang/bin/kvlang run "$store" /lib/tutorial/cuda_forward
