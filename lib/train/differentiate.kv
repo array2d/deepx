@@ -95,7 +95,7 @@ lib deepx/train/differentiation/ {
         if (string/_find(*symbol,"value") == 0) { 1 -> (*program)/required/{*symbol} }
     }
 
-    def contribute(*[]char/utf32 #symbol, *[]char/utf32 #expression, *bool #array) -> (inplace *deepx/train/differentiation/Program/ #program) {
+    def contribute(*[]char/utf32 #symbol, *[]char/utf32 #expression) -> (inplace *deepx/train/differentiation/Program/ #program) {
         if (string/_len(*symbol) == 0) { return }
         string/_encode(*symbol) -> key:[]char/utf8
         previous:[]char/utf32 = (*program)/derivatives/{key}
@@ -103,13 +103,14 @@ lib deepx/train/differentiation/ {
             *expression -> (*program)/derivatives/{key}
             return
         }
-        if (!*array) {
+        (*program)/types/{key} -> kind:[]char/utf32
+        if (string/_cmp(kind,"float64") == 0) {
             previous + " + " + *expression -> (*program)/derivatives/{key}
             return
         }
         (*program)/sums = (*program)/sums + 1
         total:[]char/utf32 = "total" + string/_formatint((*program)/sums,10)
-        (*program)/reverse = (*program)/reverse + "    deepx/accumulate(" + previous + ", " + *expression + ") -> " + total + ":[+]float64\n"
+        (*program)/reverse = (*program)/reverse + "    deepx/accumulate(" + previous + ", " + *expression + ") -> " + total + ":" + kind + "\n"
         total -> (*program)/derivatives/{key}
     }
 
@@ -283,6 +284,7 @@ lib deepx/train/differentiation/ {
         }
         storage -> (*program)/storage/{*row}
         string/_encode(destination) -> key:[]char/utf8
+        kind -> (*program)/types/{key}
         "" -> (*program)/derivatives/{key}
         if (string/_cmp(output,"*[0,1]") == 0) { destination -> (*program)/result }
 
@@ -302,13 +304,13 @@ lib deepx/train/differentiation/ {
             deepx/train/differentiation/tensor_target(right_symbol,weight_gradient,"[+]float64") -> *program/, matrix:[]char/utf32
             deepx/train/differentiation/tensor_target(bias_symbol,bias_gradient,"[]float64") -> *program/, offset:[]char/utf32
             (*program)/reverse = (*program)/reverse + "    deepx/linear_backward(" + left + ", " + right + ", " + upstream + ") -> " + features + ", " + matrix + ", " + offset + "\n"
-            deepx/train/differentiation/contribute(left_symbol,input_gradient,true) -> *program/
-            deepx/train/differentiation/contribute(right_symbol,weight_gradient,true) -> *program/
-            deepx/train/differentiation/contribute(bias_symbol,bias_gradient,true) -> *program/
+            deepx/train/differentiation/contribute(left_symbol,input_gradient) -> *program/
+            deepx/train/differentiation/contribute(right_symbol,weight_gradient) -> *program/
+            deepx/train/differentiation/contribute(bias_symbol,bias_gradient) -> *program/
         } else if (rectify) {
             1 -> (*program)/required/{destination}
             (*program)/reverse = (*program)/reverse + "    deepx/relu_backward(" + storage + ", " + upstream + ") -> slope" + number + ":[]float64\n"
-            deepx/train/differentiation/contribute(left_symbol,"slope" + number,true) -> *program/
+            deepx/train/differentiation/contribute(left_symbol,"slope" + number) -> *program/
         } else {
             slope:[]char/utf32 = "slope" + number
             (*program)/reverse = (*program)/reverse + "    " + slope + ":float64 = " + upstream + "\n"
@@ -328,8 +330,8 @@ lib deepx/train/differentiation/ {
                 first_term = slope + " ÷ " + right
                 second_term = "-" + slope + " × " + destination + " ÷ " + right
             }
-            deepx/train/differentiation/contribute(left_symbol,first_term,false) -> *program/
-            if (pair) { deepx/train/differentiation/contribute(right_symbol,second_term,false) -> *program/ }
+            deepx/train/differentiation/contribute(left_symbol,first_term) -> *program/
+            if (pair) { deepx/train/differentiation/contribute(right_symbol,second_term) -> *program/ }
         }
         if ((*program)/required/{destination} == 0) { return }
         deepx/train/differentiation/require(left_symbol) -> *program/
