@@ -1,6 +1,6 @@
 lib deepx/infer/ {
     def initialize() -> (*[24,2,512,2,64]float32 #cache, *[512]int64 #history, *int64 #position, *[512,896]float32 #representations) {
-        deepx/_initialize() -> *cache, *representations
+        deepx/infer/_initialize/_initialize() -> *cache, *representations
         ndarray/_fill() -> *history
         0 -> *position
     }
@@ -8,7 +8,7 @@ lib deepx/infer/ {
     def fork(
         *[24,2,512,2,64]float32 #source, *[512]int64 #previous, *int64 #length, *[512,896]float32 #states
     ) -> (*[24,2,512,2,64]float32 #cache, *[512]int64 #history, *int64 #position, *[512,896]float32 #representations) {
-        deepx/_fork(*source, *length, *states) -> *cache, *representations
+        deepx/infer/_fork/_fork(*source, *length, *states) -> *cache, *representations
         ndarray/_fill() -> prefix:[512]int64
         index:int64 = 0
         while (index < *length) {
@@ -32,7 +32,7 @@ lib deepx/infer/ {
     ) {
         ndarray/_numel(*prompt) -> length:int64
         cuda/_h2d(*prompt) -> input:[]int64
-        deepx/_prefix(input) -> *sequence
+        deepx/infer/_prefill/_prefix(input) -> *sequence
         *begin -> index:int64
         while (index < length) {
             rows:int64 = 1
@@ -45,7 +45,7 @@ lib deepx/infer/ {
             } else {
                 deepx/model/forward(*weights/, *sequence, index, rows) -> *cache, *state/, *scores
             }
-            deepx/_remember((*state)/hidden, index, rows) -> *representations
+            deepx/infer/_prefill/_remember((*state)/hidden, index, rows) -> *representations
             index = index + rows
         }
     }

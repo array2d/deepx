@@ -2,6 +2,7 @@ import argparse
 from contextlib import contextmanager
 import ctypes
 from dataclasses import replace
+import errno
 from itertools import product
 import json
 from math import isclose, prod
@@ -675,7 +676,11 @@ def check_cuda(profiler):
             kernels = inference.publish_operators(store.encode(), handle, test.space, target, plan)
             for transfer in ("cuda/_h2d", "cuda/_d2h"):
                 assert test.Definition(handle, transfer).read(b".implementation/cpu/c/target") == b"slot"
-            for definition, key, _ in kernels.values():
+            sources = f".src/{target.architecture.decode()}"
+            for name, (definition, key, _) in kernels.items():
+                declaration = f"// def {model}/_forward/_{name}("
+                assert definition.get(f"{sources}/cuda/{name}.cu").startswith(declaration.encode())
+                assert definition.get(f"{sources}/tilelang/{name}.py")
                 assert definition.get(".isa") == target.architecture
                 assert definition.get(key.rsplit("/", 1)[0] + "/target") == b"compute"
             inference.verify_operators(store.encode(), handle, kernels, target, profiler, plan.dependencies)
@@ -749,6 +754,14 @@ def check_inference_layout(geometry):
                 inference.place_model(library, layout_only=True, report=subprocess.PIPE)
             except subprocess.CalledProcessError as error:
                 raise RuntimeError(geometry, error.stderr) from error
+            assert replace(geometry, lanes=1, context=512).published(handle) == geometry
+            groups = [inference.decoder_operations(geometry)]
+            if geometry.draft:
+                groups.append(inference.draft_operations(geometry))
+            for operations in groups:
+                for name, operation in operations.items():
+                    owner = test.Definition(handle, operation.function)
+                    assert (operation.path(name) + "(").encode() in owner.read(b".src"), operation.function
             source = test.Definition(handle, geometry.inference + "/generate").read(b".src").decode()
     assert f"context_capacity:int64 = {geometry.context}" in source
     assert f"vocabulary_size:int64 = {geometry.vocabulary}" in source
@@ -759,7 +772,39 @@ def check_inference_layout(geometry):
         assert f"verification_rows:int64 = {8 if geometry.draft else 4}" in source
 
 
+def check_cuda_registration():
+    geometry = inference.samples["qwen2"]
+    sources = inference.decoder_definitions(geometry, inference.decoder_operations(geometry))
+    name, source = sources[0]
+    with tempfile.TemporaryDirectory() as directory:
+        store = f"shm://{directory}/library"
+        with connection(store) as handle:
+            try:
+                inference.register_cuda_sources(store, [sources[0], (sources[1][0], source)], subprocess.PIPE)
+            except subprocess.CalledProcessError as error:
+                assert b"file name must match" in error.stderr, error.stderr
+                assert all(not Path(filename).exists() for filename in error.cmd[3:])
+            else:
+                raise AssertionError("accepted CUDA source under another operation's name")
+            key = f"/lib/{name}".encode()
+            assert test.space.kvspaceResolveOffset(handle, key, len(key), None, test.text_strict,
+                                                   ctypes.byref(test.length())) == -errno.ENOENT
+
+            def register():
+                inference.register_cuda_sources(store, sources)
+                times = []
+                for operation, code in sources:
+                    definition = test.Definition(handle, operation)
+                    filename = operation.rsplit("/_", 1)[1]
+                    assert definition.read(f".src/gpu/nvidia/cuda/{filename}.cu".encode()) == code.encode()
+                    times.append(definition.read(".implementation/gpu/nvidia/cuda/‥ctime".encode()))
+                return times
+
+            assert register() == register()
+
+
 def check_inference_layouts():
+    check_cuda_registration()
     count = 0
     for model_shape, lanes in product(inference.supported_shapes, (1, 2, 4, 8)):
         for context in inference.context_sizes:

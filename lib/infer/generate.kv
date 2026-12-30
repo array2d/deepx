@@ -66,7 +66,7 @@ lib deepx/infer/ {
                 if (end > previous) { end = previous }
                 ndarray/_slice(*history, 0, end) -> prior:[]int64
                 cuda/_h2d(prior) -> input:[]int64
-                deepx/_prefix(input) -> sequence:[512]int64
+                deepx/infer/_prefill/_prefix(input) -> sequence:[512]int64
             } else {
                 deepx/infer/prefill(*weights/, *prompt, index, *batch) -> *cache, *representations, state/:deepx/transformer/, sequence:[512]int64, scores:[151936]float32
                 while (index + 1 < length) {
@@ -93,70 +93,70 @@ lib deepx/infer/ {
                 if (!replay && *lookup > 0 && produced > 0 && produced + verification_rows <= *limit) {
                     deepx/infer/lookup(*history, index, token, *lookup) -> repeat
                     if (repeat > 0) {
-                        deepx/_repeat(repeat, index) -> sequence
+                        deepx/infer/_generate/_repeat(repeat, index) -> sequence
                         repeated = repeated + verification_rows - 1
                     }
                 }
                 if ((replay && index + verification_rows <= end) || repeat > 0) {
                     if (!replay) {
                         deepx/model/forward(*weights/, sequence, index, verification_rows) -> *cache, state/:deepx/transformer/, _
-                        deepx/_remember(state/hidden, index, verification_rows) -> *representations
+                        deepx/infer/_prefill/_remember(state/hidden, index, verification_rows) -> *representations
                     }
-                    deepx/_verify_norm((*weights)/scales, *representations, index) -> normalized:[4,896]float32
-                    deepx/_verify_scores((*weights)/embedding, normalized) -> predictions:[4,151936]float32
+                    deepx/infer/_generate/_verify_norm((*weights)/scales, *representations, index) -> normalized:[4,896]float32
+                    deepx/infer/_generate/_verify_scores((*weights)/embedding, normalized) -> predictions:[4,151936]float32
                     if (penalize) {
-                        deepx/_verify_penalize(penalty, index + 1, sequence, length, presence, frequency) -> predictions
+                        deepx/infer/_generate/_verify_penalize(penalty, index + 1, sequence, length, presence, frequency) -> predictions
                     }
                     if (constrained) {
-                        deepx/_verify_constrain(rules, node, *limit - produced, sequence, index + 1) -> predictions
+                        deepx/infer/_generate/_verify_constrain(rules, node, *limit - produced, sequence, index + 1) -> predictions
                     }
                     if (temperature > 0.0) {
-                        deepx/_verify_rank(predictions) -> ranked:[4,151936]uint64
+                        deepx/infer/_generate/_verify_rank(predictions) -> ranked:[4,151936]uint64
                         merge_width:int64 = 1024
                         while (merge_width < vocabulary_size) {
-                            deepx/_verify_merge(ranked, merge_width, candidates) -> merged:[4,151936]uint64
+                            deepx/infer/_generate/_verify_merge(ranked, merge_width, candidates) -> merged:[4,151936]uint64
                             merge_width = merge_width + merge_width
-                            deepx/_verify_merge(merged, merge_width, candidates) -> ranked
+                            deepx/infer/_generate/_verify_merge(merged, merge_width, candidates) -> ranked
                             merge_width = merge_width + merge_width
                         }
-                        deepx/_verify_probabilities(predictions, ranked, candidates, temperature, minimum) -> distribution:[4,152064]float64
-                        deepx/_verify_sample(ranked, distribution, candidates, mass, draws, produced) -> choices:[4]int64
+                        deepx/infer/_generate/_verify_probabilities(predictions, ranked, candidates, temperature, minimum) -> distribution:[4,152064]float64
+                        deepx/infer/_generate/_verify_sample(ranked, distribution, candidates, mass, draws, produced) -> choices:[4]int64
                     } else {
-                        deepx/_verify_greedy(predictions) -> choices:[4]int64
+                        deepx/infer/_generate/_verify_greedy(predictions) -> choices:[4]int64
                     }
-                    deepx/_accept(choices, index + 1) -> sequence, decisions:[4]int64
+                    deepx/infer/_generate/_accept(choices, index + 1) -> sequence, decisions:[4]int64
                     cuda/_d2h(decisions) -> host:[]int64
                     group = verification_rows
                     proposed = proposed + verification_rows - 1
                 } else {
                     if (replay) {
-                        deepx/_final_norm((*weights)/scales, index + 1, *representations) -> cached:[896]float32
-                        deepx/_scores((*weights)/embedding, cached) -> scores:[151936]float32
+                        deepx/model/_forward/_final_norm((*weights)/scales, index + 1, *representations) -> cached:[896]float32
+                        deepx/model/_forward/_scores((*weights)/embedding, cached) -> scores:[151936]float32
                     } else {
                         if (produced > 0) {
                             deepx/model/forward(*weights/, sequence, index, 1) -> *cache, state/, scores:[151936]float32
-                            deepx/_remember(state/hidden, index, 1) -> *representations
+                            deepx/infer/_prefill/_remember(state/hidden, index, 1) -> *representations
                         }
                     }
                     if (penalize) {
-                        deepx/_penalize(penalty, index + 1, sequence, length, presence, frequency) -> scores
+                        deepx/infer/_generate/_penalize(penalty, index + 1, sequence, length, presence, frequency) -> scores
                     }
                     if (constrained) {
-                        deepx/_constrain(rules, node, *limit - produced) -> scores
+                        deepx/infer/_generate/_constrain(rules, node, *limit - produced) -> scores
                     }
                     if (temperature > 0.0) {
-                        deepx/_rank(scores) -> order:[151936]uint64
+                        deepx/infer/_generate/_rank(scores) -> order:[151936]uint64
                         merge_width:int64 = 1024
                         while (merge_width < vocabulary_size) {
-                            deepx/_merge(order, merge_width, candidates) -> halves:[151936]uint64
+                            deepx/infer/_generate/_merge(order, merge_width, candidates) -> halves:[151936]uint64
                             merge_width = merge_width + merge_width
-                            deepx/_merge(halves, merge_width, candidates) -> order
+                            deepx/infer/_generate/_merge(halves, merge_width, candidates) -> order
                             merge_width = merge_width + merge_width
                         }
-                        deepx/_probabilities(scores, order, candidates, temperature, minimum) -> cumulative:[152064]float64
-                        deepx/_sample(order, cumulative, candidates, mass, draws, produced, index + 1) -> sequence, selected:[1]int64
+                        deepx/infer/_generate/_probabilities(scores, order, candidates, temperature, minimum) -> cumulative:[152064]float64
+                        deepx/infer/_generate/_sample(order, cumulative, candidates, mass, draws, produced, index + 1) -> sequence, selected:[1]int64
                     } else {
-                        deepx/_greedy(scores, index + 1) -> sequence, selected:[1]int64
+                        deepx/infer/_generate/_greedy(scores, index + 1) -> sequence, selected:[1]int64
                     }
                     cuda/_d2h(selected) -> host:[]int64
                 }

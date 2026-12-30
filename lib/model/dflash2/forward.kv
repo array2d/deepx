@@ -34,12 +34,12 @@ lib deepx/model/dflash2/ {
         *deepx/model/dflash2/Weights/ #weights,
         *[32,20480]float32 #features, *int64 #position, *int64 #rows
     ) -> (inplace *deepx/model/dflash2/Buffers/ #state) {
-        dflash2/_fusion((*weights)/fusion, *rows, *features) -> (*state)/hidden
-        dflash2/_normalize((*weights)/scales, 11, *rows, (*state)/hidden) -> (*state)/normalized
+        deepx/model/dflash2/_update/_fusion((*weights)/fusion, *rows, *features) -> (*state)/hidden
+        deepx/model/dflash2/_update/_normalize((*weights)/scales, 11, *rows, (*state)/hidden) -> (*state)/normalized
         layer:int64 = 0
         while (layer < 5) {
-            dflash2/_history((*weights)/projection, layer, *rows, (*state)/normalized) -> (*state)/attention/projected
-            dflash2/_cache((*weights)/headscales, (*state)/attention/projected, layer, *position, *rows) -> (*state)/cache
+            deepx/model/dflash2/_update/_history((*weights)/projection, layer, *rows, (*state)/normalized) -> (*state)/attention/projected
+            deepx/model/dflash2/_update/_cache((*weights)/headscales, (*state)/attention/projected, layer, *position, *rows) -> (*state)/cache
             layer = layer + 1
         }
     }
@@ -49,32 +49,32 @@ lib deepx/model/dflash2/ {
         *[151936,128,34]uint8 #embedding, *[151936,128,34]uint8 #classifier,
         *int64 #anchor, *int64 #position, *int64 #begin
     ) -> (inplace *deepx/model/dflash2/Buffers/ #state, inplace *[512]int64 #sequence, inplace *int64 #proposed) {
-        dflash2/_mask(*anchor) -> masked:[512]int64
-        qwen3/_embedding(*embedding, masked, 0, 8) -> (*state)/hidden
+        deepx/model/dflash2/_propose/_mask(*anchor) -> masked:[512]int64
+        deepx/_transform/_embedding(*embedding, masked, 0, 8) -> (*state)/hidden
         phase:int64 = 0
         while (phase < 10) {
             layer:int64 = phase ÷ 2
-            dflash2/_normalize((*weights)/scales, phase, 8, (*state)/hidden) -> (*state)/normalized
-            dflash2/_coefficients((*weights)/coefficients, phase, (*state)/normalized) -> (*state)/coefficients
-            dflash2/_mix((*weights)/shifts, phase, (*state)/normalized, (*state)/coefficients) -> (*state)/mixed
+            deepx/model/dflash2/_update/_normalize((*weights)/scales, phase, 8, (*state)/hidden) -> (*state)/normalized
+            deepx/model/dflash2/_propose/_coefficients((*weights)/coefficients, phase, (*state)/normalized) -> (*state)/coefficients
+            deepx/model/dflash2/_propose/_mix((*weights)/shifts, phase, (*state)/normalized, (*state)/coefficients) -> (*state)/mixed
             if (phase % 2 == 0) {
-                dflash2/_project((*weights)/projection, layer, (*state)/mixed) -> (*state)/attention/projected
-                dflash2/_rotary((*weights)/headscales, (*state)/attention/projected, layer, *position) -> (*state)/attention/query, (*state)/cache
-                dflash2/_attention((*state)/attention/query, (*state)/cache, layer, *begin, *position) -> (*state)/attention/context
-                dflash2/_output((*weights)/attention, layer, (*state)/attention/context) -> (*state)/update
+                deepx/model/dflash2/_propose/_project((*weights)/projection, layer, (*state)/mixed) -> (*state)/attention/projected
+                deepx/model/dflash2/_propose/_rotary((*weights)/headscales, (*state)/attention/projected, layer, *position) -> (*state)/attention/query, (*state)/cache
+                deepx/model/dflash2/_propose/_attention((*state)/attention/query, (*state)/cache, layer, *begin, *position) -> (*state)/attention/context
+                deepx/model/dflash2/_propose/_output((*weights)/attention, layer, (*state)/attention/context) -> (*state)/update
             } else {
-                dflash2/_silu_product((*weights)/expansion, layer, (*state)/mixed) -> (*state)/product
-                dflash2/_down((*weights)/contraction, layer, (*state)/product) -> (*state)/update
+                deepx/model/dflash2/_propose/_silu_product((*weights)/expansion, layer, (*state)/mixed) -> (*state)/product
+                deepx/model/dflash2/_propose/_down((*weights)/contraction, layer, (*state)/product) -> (*state)/update
             }
-            dflash2/_residual((*weights)/shifts, phase, (*state)/update, (*state)/coefficients) -> (*state)/hidden
+            deepx/model/dflash2/_propose/_residual((*weights)/shifts, phase, (*state)/update, (*state)/coefficients) -> (*state)/hidden
             phase = phase + 1
         }
-        dflash2/_final_norm((*weights)/scales, (*state)/hidden) -> (*state)/output
-        dflash2/_selection((*weights)/selection, (*state)/output) -> (*state)/selection
-        qwen3/_verify_scores(*classifier, (*state)/output) -> (*state)/scores
-        dflash2/_shortlist((*state)/scores) -> (*state)/shortlist
-        dflash2/_merge((*state)/shortlist) -> (*state)/finalists
-        dflash2/_choose((*weights)/transitions, (*state)/scores, (*state)/selection, (*state)/finalists, *position) -> *sequence
+        deepx/model/dflash2/_propose/_final_norm((*weights)/scales, (*state)/hidden) -> (*state)/output
+        deepx/model/dflash2/_propose/_selection((*weights)/selection, (*state)/output) -> (*state)/selection
+        deepx/infer/_generate/_verify_scores(*classifier, (*state)/output) -> (*state)/scores
+        deepx/model/dflash2/_propose/_shortlist((*state)/scores) -> (*state)/shortlist
+        deepx/model/dflash2/_propose/_merge((*state)/shortlist) -> (*state)/finalists
+        deepx/model/dflash2/_propose/_choose((*weights)/transitions, (*state)/scores, (*state)/selection, (*state)/finalists, *position) -> *sequence
         *proposed + 7 -> *proposed
     }
 }

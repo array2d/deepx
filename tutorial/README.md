@@ -118,7 +118,11 @@ python3 -B rwkernel/tool/tilelang_forward.py --publish "$directory/mlp"
 ../kvlang/bin/kvlang holder "shm://$directory/mlp/space"
 ```
 
-TileLang 根据模型形状生成 CUDA 源码。`rwkernelcuda` 委托 `nvcc` 编译并验证已登记的读写码。终端二也进入 DeepX 根目录，执行 `read -r store`，粘贴终端一 `holder ready` 后面的完整地址并回车。
+TileLang 按模型形状生成独立的 `.cu` 文件。`rwkernellayout` 读取首行 `// def` 声明并将源码登记到 KVSpace，随后生成器清除临时文件。`rwkernelcuda` 委托 `nvcc` 编译并发布。
+
+`deepx/model/mlp/forward` 读入权重组和输入两个键。组合两层线性变换与一次激活的读写码需要五个数组键。`deepx/slots/forward` 把原键分别传给推理或训练算子。以宽度 4 的推理算子为例，在 `/lib/deepx/model/mlp/_forward/_linear_relu_linear2x4x1/` 下可查看独立的 `.param/`、`.src/<架构>/cuda/`、`.src/<架构>/tilelang/` 和发布后的 `.isa`。`_forward/` 负责分组，`_forward` 调用名留给与原函数签名等价的实现。
+
+终端二也进入 DeepX 根目录，执行 `read -r store`，粘贴终端一 `holder ready` 后面的完整地址并回车。
 
 ```bash
 ../kvlang/bin/kvlang run "$store" /lib/tutorial/cuda_forward
