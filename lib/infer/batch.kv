@@ -4,7 +4,7 @@ lib deepx/infer/batch/ {
     }
 
     def initialize() -> (*[4,24,2,512,2,64]float32 #cache) {
-        deepx/_initialize() -> *cache
+        deepx/infer/batch/_initialize/_initialize() -> *cache
     }
 
     def Schedule/ {
@@ -31,7 +31,7 @@ lib deepx/infer/batch/ {
     }
 
     def open_schedule() -> (*deepx/infer/batch/Schedule/ #schedule) {
-        deepx/_empty() -> (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages
+        deepx/infer/batch/_open_schedule/_empty() -> (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages
         ndarray/_fill() -> (*schedule)/limits
         0 -> (*schedule)/admissions
         0 -> (*schedule)/mixed
@@ -42,7 +42,7 @@ lib deepx/infer/batch/ {
         *[]int64 #input, *int64 #begin, *[4,3]int64 #admission, *[4]int64 #owners, *int64 #page
     ) -> (inplace *deepx/infer/batch/Schedule/ #schedule) {
         cuda/_h2d(*admission) -> (*schedule)/requests
-        deepx/_prefix(*input, (*schedule)/requests, *begin, *page) -> (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages, (*schedule)/remaining
+        deepx/infer/batch/_admit/_prefix(*input, (*schedule)/requests, *begin, *page) -> (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages, (*schedule)/remaining
         cuda/_d2h((*schedule)/remaining) -> (*schedule)/waiting
         lane_count:int64 = 4
         context_capacity:int64 = 512
@@ -94,7 +94,7 @@ lib deepx/infer/batch/ {
             stride:int64 = 32 ÷ active
             if (stride > common) { stride = common }
             prefill_rows:int64 = stride × active
-            deepx/_schedule(stride) -> (*schedule)/progress, (*schedule)/positions
+            deepx/infer/batch/_advance/_schedule(stride) -> (*schedule)/progress, (*schedule)/positions
             deepx/model/forward(*weights/, (*schedule)/sequence, (*schedule)/positions, prefill_rows, (*schedule)/pages) -> *cache, (*schedule)/activations/, _
             common = common - stride
             available = available - 1
@@ -107,7 +107,7 @@ lib deepx/infer/batch/ {
         while (iteration < available && completed < active) {
             lane_count -> rows:int64
             if (iteration == 0 || pending > 0) {
-                deepx/_schedule(0) -> (*schedule)/progress, (*schedule)/positions
+                deepx/infer/batch/_advance/_schedule(0) -> (*schedule)/progress, (*schedule)/positions
                 if (pending > 0) {
                     (*schedule)/mixed + 1 -> (*schedule)/mixed
                     rows = rows + pending
@@ -117,27 +117,27 @@ lib deepx/infer/batch/ {
             }
             deepx/model/forward(*weights/, (*schedule)/sequence, (*schedule)/positions, rows, (*schedule)/pages) -> *cache, (*schedule)/activations/, (*schedule)/scores
             if ((*sampling)/penalize) {
-                deepx/_penalize((*sampling)/parameters, (*schedule)/progress, (*schedule)/positions, (*schedule)/sequence) -> (*schedule)/scores
+                deepx/infer/batch/_advance/_penalize((*sampling)/parameters, (*schedule)/progress, (*schedule)/positions, (*schedule)/sequence) -> (*schedule)/scores
             }
             if ((*sampling)/constrained) {
-                deepx/_constrain((*sampling)/grammar, (*sampling)/indices, (*schedule)/progress) -> (*schedule)/scores
+                deepx/infer/batch/_advance/_constrain((*sampling)/grammar, (*sampling)/indices, (*schedule)/progress) -> (*schedule)/scores
             }
             if ((*sampling)/sample) {
-                        deepx/_rank((*schedule)/scores) -> (*schedule)/ranked
+                        deepx/infer/batch/_advance/_rank((*schedule)/scores) -> (*schedule)/ranked
                         merge_width:int64 = 1024
                         while (merge_width < vocabulary_size) {
-                            deepx/_merge((*schedule)/ranked, merge_width, (*sampling)/maximum) -> (*schedule)/merged
+                            deepx/infer/batch/_advance/_merge((*schedule)/ranked, merge_width, (*sampling)/maximum) -> (*schedule)/merged
                             merge_width = merge_width + merge_width
-                            deepx/_merge((*schedule)/merged, merge_width, (*sampling)/maximum) -> (*schedule)/ranked
+                            deepx/infer/batch/_advance/_merge((*schedule)/merged, merge_width, (*sampling)/maximum) -> (*schedule)/ranked
                             merge_width = merge_width + merge_width
                         }
-                        deepx/_probabilities((*schedule)/scores, (*schedule)/ranked, (*sampling)/indices, (*sampling)/parameters, (*schedule)/progress) -> (*schedule)/cumulative
-                        deepx/_sample((*schedule)/ranked, (*schedule)/cumulative, (*sampling)/indices, (*sampling)/parameters, (*sampling)/draws) -> (*schedule)/sequence, (*schedule)/selected, (*schedule)/positions, (*schedule)/progress
+                        deepx/infer/batch/_advance/_probabilities((*schedule)/scores, (*schedule)/ranked, (*sampling)/indices, (*sampling)/parameters, (*schedule)/progress) -> (*schedule)/cumulative
+                        deepx/infer/batch/_advance/_sample((*schedule)/ranked, (*schedule)/cumulative, (*sampling)/indices, (*sampling)/parameters, (*sampling)/draws) -> (*schedule)/sequence, (*schedule)/selected, (*schedule)/positions, (*schedule)/progress
             } else {
-                deepx/_greedy((*schedule)/scores) -> (*schedule)/sequence, (*schedule)/selected, (*schedule)/positions, (*schedule)/progress
+                deepx/infer/batch/_advance/_greedy((*schedule)/scores) -> (*schedule)/sequence, (*schedule)/selected, (*schedule)/positions, (*schedule)/progress
             }
             if ((*sampling)/constrained) {
-                deepx/_transition((*sampling)/grammar, (*sampling)/indices, (*schedule)/selected) -> (*schedule)/progress
+                deepx/infer/batch/_advance/_transition((*sampling)/grammar, (*sampling)/indices, (*schedule)/selected) -> (*schedule)/progress
             }
             cuda/_d2h((*schedule)/selected) -> host:[4]int64
             if (rounds == 0) { time/_now() -> (*schedule)/first }

@@ -2,6 +2,7 @@ import argparse
 from contextlib import contextmanager
 import ctypes
 from dataclasses import replace
+import errno
 from itertools import product
 import json
 from math import isclose, prod
@@ -39,12 +40,12 @@ def prepare(store):
     with tempfile.TemporaryDirectory() as directory:
         invalid = Path(directory) / tensor.name
         invalid.write_bytes(tensor.read_bytes().replace(b"\n", b" on gpu/nvidia\n", 1))
-        rejected = subprocess.run([command, "rwkernel", store, "clang", invalid], capture_output=True)
+        rejected = subprocess.run([tools / "rwkernellayout", store, "clang", invalid], capture_output=True)
         assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"unsupported c" in rejected.stderr, rejected
     kernels = ("_copy", "_println", "ndarray/_at", "ndarray/_set", "ndarray/_fill",
                "ndarray/_copy", "ndarray/_numel", "ndarray/_shape", "ndarray/_reinterpret", "ndarray/_reshape",
                "networld/fs/_read", "string/_encode", "string/_cmp", "struct/_new")
-    subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
+    subprocess.run([tools / "rwkernellayout", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
                     tensor], check=True)
     with connection(store) as handle:
         definition = test.Definition(handle, "safetensors/_tensor")
@@ -59,7 +60,7 @@ def prepare_differentiation(store):
     command = tools / "kvlanglayout"
     kernels = ("string/_len", "string/_formatint", "string/_find", "string/_concat", "string/_slice", "map/_new",
                "kvspace/_listlen", "kvspace/_listat", "kvlang/_resolvekey", "kvlang/_function", "kvlang/_layout")
-    subprocess.run([command, "rwkernel", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels)],
+    subprocess.run([tools / "rwkernellayout", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels)],
                    check=True)
     subprocess.run([command, project / "lib/train/differentiate.kv", store], check=True, stdout=subprocess.DEVNULL)
 
@@ -627,7 +628,7 @@ def check_widths(gpu):
             store = f"shm://{directory}/library"
             kernels = ("_copy", "struct/_new", "ndarray/_at", "ndarray/_set", "ndarray/_numel", "ndarray/_shape",
                        "ndarray/_copy", "ndarray/_fill", "string/_encode", "string/_cmp", "cuda/_h2d", "cuda/_d2h")
-            subprocess.run([tools / "kvlanglayout", "rwkernel", store, "clang",
+            subprocess.run([tools / "rwkernellayout", store, "clang",
                             *(kvlang / "rwkernel" / (name + ".c") for name in kernels)], check=True)
             sources.add(verify_width(store, width, gpu))
     assert len(sources) == 1
@@ -665,6 +666,21 @@ def check_mixed_training(store, data):
     print(f"PASS CUDA forward and automatic CPU backward, 8 losses and 136 weights, max error {maximum:.3g}", flush=True)
 
 
+def check_operator_parameters(handle, name, reads, writes):
+    definition = test.Definition(handle, name)
+    inplace = 2
+    for direction, types in ((-1, reads), (1, writes)):
+        for index, declaration in enumerate(types, 1):
+            column = direction * index
+            slot = definition.read(f".param/@[2]int32:0,{column}".encode())
+            flags = inplace if declaration.startswith("inplace ") else 0
+            assert slot[0] == flags and slot[1 : slot.index(0, 1)].decode() == declaration.removeprefix("inplace "), (
+                name, column, declaration, slot
+            )
+        end = f".param/@[2]int32:0,{direction * (len(types) + 1)}".encode()
+        assert test.space.kvspaceResolveOffset(*definition.path(end), ctypes.byref(test.length())) == -errno.ENOENT
+
+
 def check_cuda(profiler):
     with tempfile.TemporaryDirectory() as directory:
         store = f"shm://{directory}/library"
@@ -675,7 +691,15 @@ def check_cuda(profiler):
             kernels = inference.publish_operators(store.encode(), handle, test.space, target, plan)
             for transfer in ("cuda/_h2d", "cuda/_d2h"):
                 assert test.Definition(handle, transfer).read(b".implementation/cpu/c/target") == b"slot"
-            for definition, key, _ in kernels.values():
+            sources = f".src/{target.architecture.decode()}"
+            for name, _, inputs, outputs, _ in plan.implementations:
+                definition, key, _ = kernels[name]
+                operator = f"{model}/_forward/_{name}"
+                check_operator_parameters(handle, operator, list(map(inference.array_type, inputs)),
+                                          list(map(inference.array_type, outputs)))
+                declaration = f"// def {operator}("
+                assert definition.get(f"{sources}/cuda/{name}.cu").startswith(declaration.encode())
+                assert definition.get(f"{sources}/tilelang/{name}.py")
                 assert definition.get(".isa") == target.architecture
                 assert definition.get(key.rsplit("/", 1)[0] + "/target") == b"compute"
             inference.verify_operators(store.encode(), handle, kernels, target, profiler, plan.dependencies)
@@ -749,6 +773,16 @@ def check_inference_layout(geometry):
                 inference.place_model(library, layout_only=True, report=subprocess.PIPE)
             except subprocess.CalledProcessError as error:
                 raise RuntimeError(geometry, error.stderr) from error
+            assert replace(geometry, lanes=1, context=512).published(handle) == geometry
+            groups = [inference.decoder_operations(geometry)]
+            if geometry.draft:
+                groups.append(inference.draft_operations(geometry))
+            for operations in groups:
+                for name, operation in operations.items():
+                    operator = operation.path(name)
+                    owner = test.Definition(handle, operation.function)
+                    assert (operator + "(").encode() in owner.read(b".src"), operation.function
+                    check_operator_parameters(handle, operator, operation.reads, operation.writes)
             source = test.Definition(handle, geometry.inference + "/generate").read(b".src").decode()
     assert f"context_capacity:int64 = {geometry.context}" in source
     assert f"vocabulary_size:int64 = {geometry.vocabulary}" in source
@@ -759,7 +793,39 @@ def check_inference_layout(geometry):
         assert f"verification_rows:int64 = {8 if geometry.draft else 4}" in source
 
 
+def check_cuda_registration():
+    geometry = inference.samples["qwen2"]
+    sources = inference.decoder_definitions(geometry, inference.decoder_operations(geometry))
+    name, source = sources[0]
+    with tempfile.TemporaryDirectory() as directory:
+        store = f"shm://{directory}/library"
+        with connection(store) as handle:
+            try:
+                inference.register_cuda_sources(store, [sources[0], (sources[1][0], source)], subprocess.PIPE)
+            except subprocess.CalledProcessError as error:
+                assert b"file name must match" in error.stderr, error.stderr
+                assert all(not Path(filename).exists() for filename in error.cmd[3:])
+            else:
+                raise AssertionError("accepted CUDA source under another operation's name")
+            key = f"/lib/{name}".encode()
+            assert test.space.kvspaceResolveOffset(handle, key, len(key), None, test.text_strict,
+                                                   ctypes.byref(test.length())) == -errno.ENOENT
+
+            def register():
+                inference.register_cuda_sources(store, sources)
+                times = []
+                for operation, code in sources:
+                    definition = test.Definition(handle, operation)
+                    filename = operation.rsplit("/_", 1)[1]
+                    assert definition.read(f".src/gpu/nvidia/cuda/{filename}.cu".encode()) == code.encode()
+                    times.append(definition.read(".implementation/gpu/nvidia/cuda/‥ctime".encode()))
+                return times
+
+            assert register() == register()
+
+
 def check_inference_layouts():
+    check_cuda_registration()
     count = 0
     for model_shape, lanes in product(inference.supported_shapes, (1, 2, 4, 8)):
         for context in inference.context_sizes:

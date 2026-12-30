@@ -11,7 +11,7 @@ lib deepx/ {
     def transform(
         *deepx/model/Weights/ #weights, *[.]int64 #tokens, *int64 #position, *int64 #rows, *int64 #layers
     ) -> (inplace *[.,2,.,.,.]float32 #cache, inplace *deepx/transformer/ #state) {
-        deepx/_embedding((*weights)/embedding, *tokens, *position, *rows) -> (*state)/hidden
+        deepx/_transform/_embedding((*weights)/embedding, *tokens, *position, *rows) -> (*state)/hidden
         layer:int64 = 0
         while (layer < *layers) {
             deepx/attend(*weights/, layer, *position, *rows) -> *cache, *state/

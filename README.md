@@ -23,7 +23,7 @@ CPU 直接运行这份前向函数。[TileLang 工具](rwkernel/tool/tilelang_fo
 | 层次 | 组件 | 负责的规则 |
 | --- | --- | --- |
 | 1 | [KVSpace](https://github.com/array2d/kvspace) | 用带类型的路径统一寻址，管理分配和外部资源的生命周期。显存由对应的资源提供方分配与回收。 |
-| 2 | [KVLang](https://github.com/array2d/kvlang) | 定义语法、读写权限、参数轴和执行栈。layout 登记源码与签名，v9 融合可证明等价的 CPU 计算，[`rwkernelcuda`](https://github.com/array2d/kvlang/blob/feat/676/tool/publish.c) 委托 nvcc 编译并发布 CUDA 读写码，runtimec3 解释普通函数并向目标架构发射读写码。 |
+| 2 | [KVLang](https://github.com/array2d/kvlang) | 定义语法、读写权限、参数轴和执行栈。kvlanglayout 布局 KVLang 函数，rwkernellayout 登记读写码实现，v9 融合可证明等价的 CPU 计算，[`rwkernelcuda`](https://github.com/array2d/kvlang/blob/feat/676/tool/publish.c) 委托 nvcc 编译并发布 CUDA 读写码，runtimec3 解释普通函数并向目标架构发射读写码。 |
 | 3 | DeepX | 定义张量的数学含义、共享层、模型、权重加载、会话、采样、梯度和优化算法。 |
 
 同一个张量在 KVSpace 中由键标识。[kvlangxvalue](https://github.com/array2d/kvlangxvalue) 规定值的二进制布局。KVLang 用 `ndarray` 表达稠密数组，`langtype` 记录形状和元素类型。DeepX 决定这组数值在一次计算中充当权重、激活值还是梯度。

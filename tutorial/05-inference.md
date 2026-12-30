@@ -18,6 +18,8 @@ python3 -B tutorial/test.py --layouts
 
 `qwen3` 在这里选择内置的示例形状。`--layouts` 会在前三课的验收后检查所有满足数组大小限制的配置，并回读 KVSpace 中 `generate` 的 `.src`。连续批处理用 `lane_count` 表示并行请求数。单路推理用 `verification_rows` 表示一次验证的词元数，默认 4，启用 DFlash2 时为 8。
 
+按函数找读写码时，先把调用名的末段加上 `_`。例如 Qwen3 的词表打分在 `/lib/deepx/model/qwen3/_forward/_scores/`，各模型共享的注意力计算在 `/lib/deepx/_attend/_attention/`。重新连入已发布的程序时，工具从模型 `forward/.param/[0,1]` 读取缓存形状，恢复上下文长度和批大小。
+
 要检查本地模型配置，改用实际的目录路径。本课使用的目录包含匹配的 `config.json`、`tokenizer.json`、生成配置和一个以 `Q8_0.gguf` 结尾的权重文件。
 
 ## 发布与持有显存
