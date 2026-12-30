@@ -666,6 +666,21 @@ def check_mixed_training(store, data):
     print(f"PASS CUDA forward and automatic CPU backward, 8 losses and 136 weights, max error {maximum:.3g}", flush=True)
 
 
+def check_operator_parameters(handle, name, reads, writes):
+    definition = test.Definition(handle, name)
+    inplace = 2
+    for direction, types in ((-1, reads), (1, writes)):
+        for index, declaration in enumerate(types, 1):
+            column = direction * index
+            slot = definition.read(f".param/@[2]int32:0,{column}".encode())
+            flags = inplace if declaration.startswith("inplace ") else 0
+            assert slot[0] == flags and slot[1 : slot.index(0, 1)].decode() == declaration.removeprefix("inplace "), (
+                name, column, declaration, slot
+            )
+        end = f".param/@[2]int32:0,{direction * (len(types) + 1)}".encode()
+        assert test.space.kvspaceResolveOffset(*definition.path(end), ctypes.byref(test.length())) == -errno.ENOENT
+
+
 def check_cuda(profiler):
     with tempfile.TemporaryDirectory() as directory:
         store = f"shm://{directory}/library"
@@ -677,8 +692,12 @@ def check_cuda(profiler):
             for transfer in ("cuda/_h2d", "cuda/_d2h"):
                 assert test.Definition(handle, transfer).read(b".implementation/cpu/c/target") == b"slot"
             sources = f".src/{target.architecture.decode()}"
-            for name, (definition, key, _) in kernels.items():
-                declaration = f"// def {model}/_forward/_{name}("
+            for name, _, inputs, outputs, _ in plan.implementations:
+                definition, key, _ = kernels[name]
+                operator = f"{model}/_forward/_{name}"
+                check_operator_parameters(handle, operator, list(map(inference.array_type, inputs)),
+                                          list(map(inference.array_type, outputs)))
+                declaration = f"// def {operator}("
                 assert definition.get(f"{sources}/cuda/{name}.cu").startswith(declaration.encode())
                 assert definition.get(f"{sources}/tilelang/{name}.py")
                 assert definition.get(".isa") == target.architecture
@@ -760,8 +779,10 @@ def check_inference_layout(geometry):
                 groups.append(inference.draft_operations(geometry))
             for operations in groups:
                 for name, operation in operations.items():
+                    operator = operation.path(name)
                     owner = test.Definition(handle, operation.function)
-                    assert (operation.path(name) + "(").encode() in owner.read(b".src"), operation.function
+                    assert (operator + "(").encode() in owner.read(b".src"), operation.function
+                    check_operator_parameters(handle, operator, operation.reads, operation.writes)
             source = test.Definition(handle, geometry.inference + "/generate").read(b".src").decode()
     assert f"context_capacity:int64 = {geometry.context}" in source
     assert f"vocabulary_size:int64 = {geometry.vocabulary}" in source
