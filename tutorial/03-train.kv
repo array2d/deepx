@@ -1,0 +1,26 @@
+lib tutorial/ {
+    def update_from_prediction(*[2]float64 #input, *float64 #target, *float64 #rate, *[1]float64 #prediction) -> (inplace *deepx/model/mlp/Weights/ #weights, *float64 #loss) {
+        deepx/train/half_squared_error((*prediction)[0], *target) -> *loss
+        derivative/deepx/train/half_squared_error((*prediction)[0], *target, 1.0) -> slope:float64, target_gradient:float64
+        ndarray/_fill(slope) -> upstream:[1]float64
+        derivative/deepx/model/mlp/forward(*weights/, *input, upstream) -> gradient/:deepx/model/mlp/Weights/, input_gradient:[2]float64
+        deepx/model/mlp/update(gradient/, *rate) -> *weights/
+    }
+
+    def step(*[2]float64 #input, *float64 #target, *float64 #rate) -> (inplace *deepx/model/mlp/Weights/ #weights, *float64 #loss) {
+        deepx/model/mlp/forward(*weights/, *input) -> prediction:[1]float64, _
+        tutorial/update_from_prediction(*input, *target, *rate, prediction) -> *weights/, *loss
+    }
+
+    def train() -> () {
+        tutorial/sample() -> sample/:tutorial/Sample/
+        step:int64 = 0
+        while (step < 8) {
+            tutorial/step(sample/input, sample/target, 0.005) -> sample/weights/, loss:float64
+            _println(step, loss)
+            step = step + 1
+        }
+        deepx/model/mlp/forward(sample/weights/, sample/input) -> prediction:[1]float64, _
+        _println(prediction[0])
+    }
+}

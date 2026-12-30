@@ -1,0 +1,13 @@
+lib deepx/ {
+    def feedforward/ {
+        product:[32,.]float32
+    }
+
+    def feed_forward(
+        *deepx/model/Weights/ #weights, *int64 #layer, *int64 #rows
+    ) -> (inplace *deepx/transformer/ #state) {
+        deepx/_feedforward_norm((*weights)/scales, *layer, *rows, (*state)/residual) -> (*state)/normalized
+        deepx/_silu_product((*weights)/expansion, *layer, *rows, (*state)/normalized) -> (*state)/feedforward/product
+        deepx/_feedforward_residual((*weights)/contraction, *layer, *rows, (*state)/feedforward/product, (*state)/residual) -> (*state)/hidden
+    }
+}

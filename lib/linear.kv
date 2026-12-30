@@ -1,0 +1,116 @@
+lib deepx/ {
+    def linear(*[]float64 #input, *[+]float64 #weight, *[]float64 #bias) -> (*[]float64 #output) {
+        ndarray/_numel(*input) -> columns:int64
+        ndarray/_numel(*bias) -> rows:int64
+        ndarray/_shape(*weight) -> dimensions:[]int64
+        ndarray/_numel(dimensions) -> rank:int64
+        if (rank != 2) { return }
+        if (dimensions[0] != rows || dimensions[1] != columns) { return }
+        ndarray/_copy(*bias) -> *output
+        row:int64 = 0
+        while (row < rows) {
+            value:float64 = (*bias)[row]
+            column:int64 = 0
+            while (column < columns) {
+                value = value + (*weight)[row,column] × (*input)[column]
+                column = column + 1
+            }
+            value -> (*output)[row]
+            row = row + 1
+        }
+    }
+
+    def relu() -> (inplace *[]float64 #values) {
+        ndarray/_numel(*values) -> count:int64
+        index:int64 = 0
+        while (index < count) {
+            if ((*values)[index] <= 0.0) { 0.0 -> (*values)[index] }
+            index = index + 1
+        }
+    }
+
+    def linear_backward(
+        *[]float64 #input, *[+]float64 #weight, *[]float64 #upstream
+    ) -> (*[]float64 #input_gradient, *[+]float64 #weight_gradient, *[]float64 #bias_gradient) {
+        ndarray/_numel(*input) -> columns:int64
+        ndarray/_numel(*upstream) -> rows:int64
+        ndarray/_shape(*weight) -> dimensions:[]int64
+        ndarray/_numel(dimensions) -> rank:int64
+        if (rank != 2) { return }
+        if (dimensions[0] != rows || dimensions[1] != columns) { return }
+        ndarray/_copy(*input) -> *input_gradient
+        ndarray/_copy(*weight) -> *weight_gradient
+        ndarray/_copy(*upstream) -> *bias_gradient
+        column:int64 = 0
+        while (column < columns) {
+            sum:float64 = 0.0
+            row:int64 = 0
+            while (row < rows) {
+                sum = sum + (*weight)[row,column] × (*upstream)[row]
+                (*upstream)[row] × (*input)[column] -> (*weight_gradient)[row,column]
+                row = row + 1
+            }
+            sum -> (*input_gradient)[column]
+            column = column + 1
+        }
+    }
+
+    def relu_backward(*[]float64 #activation, *[]float64 #upstream) -> (*[]float64 #gradient) {
+        ndarray/_numel(*activation) -> count:int64
+        ndarray/_numel(*upstream) -> length:int64
+        if (count != length) { return }
+        ndarray/_copy(*upstream) -> *gradient
+        index:int64 = 0
+        while (index < count) {
+            if ((*activation)[index] <= 0.0) { 0.0 -> (*gradient)[index] }
+            index = index + 1
+        }
+    }
+
+    def zeros_like(*[+]float64 #source) -> (*[+]float64 #zeros) {
+        ndarray/_shape(*source) -> shape:[]int64
+        ndarray/_numel(shape) -> rank:int64
+        if (rank < 1 || rank > 2) { return }
+        ndarray/_copy(*source) -> *zeros
+        row:int64 = 0
+        while (row < shape[0]) {
+            if (rank == 1) {
+                0.0 -> (*zeros)[row]
+            } else {
+                column:int64 = 0
+                while (column < shape[1]) {
+                    0.0 -> (*zeros)[row,column]
+                    column = column + 1
+                }
+            }
+            row = row + 1
+        }
+    }
+
+    def accumulate(*[+]float64 #previous, *[+]float64 #contribution) -> (*[+]float64 #gradient) {
+        ndarray/_shape(*previous) -> shape:[]int64
+        ndarray/_shape(*contribution) -> other:[]int64
+        ndarray/_numel(shape) -> rank:int64
+        ndarray/_numel(other) -> axes:int64
+        if (rank != axes || rank < 1 || rank > 2) { return }
+        axis:int64 = 0
+        while (axis < rank) {
+            if (shape[axis] != other[axis]) { return }
+            axis = axis + 1
+        }
+        ndarray/_copy(*previous) -> *gradient
+        row:int64 = 0
+        while (row < shape[0]) {
+            if (rank == 1) {
+                (*previous)[row] + (*contribution)[row] -> (*gradient)[row]
+            } else {
+                column:int64 = 0
+                while (column < shape[1]) {
+                    (*previous)[row,column] + (*contribution)[row,column] -> (*gradient)[row,column]
+                    column = column + 1
+                }
+            }
+            row = row + 1
+        }
+    }
+}

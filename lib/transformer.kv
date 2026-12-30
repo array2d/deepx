@@ -1,0 +1,22 @@
+lib deepx/ {
+    def transformer/ {
+        attention/:deepx/attention/
+        feedforward/:deepx/feedforward/
+        hidden:[32,.]float32
+        normalized:[32,.]float32
+        residual:[32,.]float32
+        output:[.]float32
+    }
+
+    def transform(
+        *deepx/model/Weights/ #weights, *[.]int64 #tokens, *int64 #position, *int64 #rows, *int64 #layers
+    ) -> (inplace *[.,2,.,.,.]float32 #cache, inplace *deepx/transformer/ #state) {
+        deepx/_embedding((*weights)/embedding, *tokens, *position, *rows) -> (*state)/hidden
+        layer:int64 = 0
+        while (layer < *layers) {
+            deepx/attend(*weights/, layer, *position, *rows) -> *cache, *state/
+            deepx/feed_forward(*weights/, layer, *rows) -> *state/
+            layer = layer + 1
+        }
+    }
+}

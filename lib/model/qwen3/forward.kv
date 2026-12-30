@@ -1,0 +1,22 @@
+lib deepx/model/qwen3/ {
+    def project(
+        *deepx/model/qwen3/Weights/ #weights, *int64 #layer, *int64 #position, *int64 #rows
+    ) -> (inplace *[28,2,512,8,128]float32 #cache, inplace *deepx/transformer/ #state) {
+        qwen3/_project((*weights)/projection, *layer, *rows, (*state)/normalized) -> (*state)/attention/projected
+        qwen3/_rotary((*weights)/headscales, (*state)/attention/projected, *layer, *position, *rows) -> (*state)/attention/query, *cache
+    }
+
+    def forward(
+        *deepx/model/qwen3/Weights/ #weights,
+        *[512]int64 #tokens, *int64 #position, *int64 #rows
+    ) -> (
+        inplace *[28,2,512,8,128]float32 #cache,
+        inplace *deepx/transformer/ #state, optional *[151936]float32 #scores
+    ) {
+        deepx/transform(*weights/, *tokens, *position, *rows, 28) -> *cache, *state/
+        if (!isnullptr(scores)) {
+            qwen3/_final_norm((*weights)/scales, *rows, (*state)/hidden) -> (*state)/output
+            qwen3/_scores((*weights)/embedding, (*state)/output) -> *scores
+        }
+    }
+}

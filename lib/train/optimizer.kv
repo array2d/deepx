@@ -1,0 +1,5 @@
+lib deepx/train/ {
+    def gradient_descent(*float64 #value, *float64 #gradient, *float64 #rate) -> (*float64 #updated) {
+        *value - *rate × *gradient -> *updated
+    }
+}

@@ -1,0 +1,29 @@
+lib deepx/model/qwen2/ {
+    def locate(*[]char/utf8 #path) -> (*map #tensors) {
+        safetensors/_tensor(*path) -> *tensors/
+    }
+
+    def quantize(*[+]uint16 #values) -> (*[+]uint8 #blocks) {
+        quantization/_q8_0(*values) -> *blocks
+    }
+
+    def Weights/ {
+        embedding:[151936,896]uint16
+        scales:[49,896]uint16
+        projection:[24,1152,896]uint16
+        attention:[24,896,896]uint16
+        contraction:[24,896,4864]uint16
+        bias:[24,1152]uint16
+        expansion:[24,2,4864,896]uint16
+    }
+
+    def upload(*deepx/model/qwen2/Weights/ #source) -> (*deepx/model/qwen2/Weights/ #weights) {
+        cuda/_h2d((*source)/embedding) -> (*weights)/embedding
+        cuda/_h2d((*source)/scales) -> (*weights)/scales
+        cuda/_h2d((*source)/projection) -> (*weights)/projection
+        cuda/_h2d((*source)/attention) -> (*weights)/attention
+        cuda/_h2d((*source)/contraction) -> (*weights)/contraction
+        cuda/_h2d((*source)/bias) -> (*weights)/bias
+        cuda/_h2d((*source)/expansion) -> (*weights)/expansion
+    }
+}

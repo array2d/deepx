@@ -1,0 +1,22 @@
+lib deepx/model/llama/ {
+    def project(
+        *deepx/model/llama/Weights/ #weights, *int64 #layer, *int64 #position, *int64 #rows
+    ) -> (inplace *[32,2,512,8,128]float32 #cache, inplace *deepx/transformer/ #state) {
+        llama/_project((*weights)/projection, *layer, *rows, (*state)/normalized) -> (*state)/attention/projected
+        llama/_rotary((*state)/attention/projected, *layer, *position, *rows) -> (*state)/attention/query, *cache
+    }
+
+    def forward(
+        *deepx/model/llama/Weights/ #weights,
+        *[512]int64 #tokens, *int64 #position, *int64 #rows
+    ) -> (
+        inplace *[32,2,512,8,128]float32 #cache,
+        inplace *deepx/transformer/ #state, optional *[128256]float32 #scores
+    ) {
+        deepx/transform(*weights/, *tokens, *position, *rows, 32) -> *cache, *state/
+        if (!isnullptr(scores)) {
+            llama/_final_norm((*weights)/scales, *rows, (*state)/hidden) -> (*state)/output
+            llama/_scores((*weights)/classifier, (*state)/output) -> *scores
+        }
+    }
+}

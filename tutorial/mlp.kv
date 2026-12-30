@@ -1,0 +1,16 @@
+lib tutorial/ {
+    def Sample/ {
+        input:[2]float64
+        weights/:deepx/model/mlp/Weights/
+        target:float64
+    }
+
+    def sample() -> (*tutorial/Sample/ #sample) {
+        ndarray/_fill(1.0, -2.0) -> (*sample)/input
+        ndarray/_fill(1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 2.0, -1.0) -> (*sample)/weights/hidden_weight
+        ndarray/_fill(0.0, 1.0, 0.0, -1.0) -> (*sample)/weights/hidden_bias
+        ndarray/_fill(1.0, -1.0, 2.0, 3.0) -> (*sample)/weights/output_weight
+        ndarray/_fill(0.5) -> (*sample)/weights/output_bias
+        1.5 -> (*sample)/target
+    }
+}

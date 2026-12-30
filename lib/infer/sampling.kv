@@ -1,0 +1,56 @@
+lib deepx/infer/ {
+    def Sampling/ {
+        temperature:float64
+        top_k:int64
+        top_p:float64
+        min_p:float64
+        presence:float64
+        frequency:float64
+        repetition:float64
+        draws:[]float64
+    }
+
+    def transition(*[]int64 #grammar, *int64 #token) -> (inplace *int64 #node) {
+        left:int64 = 0
+        (*grammar)[*node] -> right:int64
+        while (left < right) {
+            middle:int64 = (left + right) ÷ 2
+            if ((*grammar)[*node + 1 + 3 × middle] < *token) {
+                left = middle + 1
+            } else {
+                right = middle
+            }
+        }
+        (*grammar)[*node + 2 + 3 × left] -> *node
+    }
+
+    def BatchSampling/ {
+        penalize:bool
+        constrained:bool
+        sample:bool
+        maximum:int64
+        parameters:[]float64
+        indices:[]int64
+        grammar:[]int64
+        draws:[]float64
+    }
+
+    def upload_sampling(*deepx/infer/BatchSampling/ #source) -> (*deepx/infer/BatchSampling/ #sampling) {
+        (*source)/penalize -> (*sampling)/penalize
+        (*source)/constrained -> (*sampling)/constrained
+        (*source)/sample -> (*sampling)/sample
+        (*source)/maximum -> (*sampling)/maximum
+        if ((*source)/penalize || (*source)/sample) {
+            cuda/_h2d((*source)/parameters) -> (*sampling)/parameters
+        }
+        if ((*source)/constrained || (*source)/sample) {
+            cuda/_h2d((*source)/indices) -> (*sampling)/indices
+        }
+        if ((*source)/constrained) {
+            cuda/_h2d((*source)/grammar) -> (*sampling)/grammar
+        }
+        if ((*source)/sample) {
+            cuda/_h2d((*source)/draws) -> (*sampling)/draws
+        }
+    }
+}
