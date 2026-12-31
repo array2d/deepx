@@ -7,9 +7,9 @@ DeepX 用 KVLang 表达深度学习模型、训练与推理。读模型时，从
 [两层感知机](lib/model/mlp/forward.kv)把两个输入映射为四个隐藏单元，再产生一个输出。
 
 ```kv
-deepx/linear(*input, (*weights)/hidden_weight, (*weights)/hidden_bias) -> hidden:[]float64
-deepx/relu() -> hidden
-deepx/linear(hidden, (*weights)/output_weight, (*weights)/output_bias) -> *output
+hidden:[]float64 = deepx/linear(*input, (*weights)/hidden_weight, (*weights)/hidden_bias)
+hidden = deepx/relu()
+*output = deepx/linear(hidden, (*weights)/output_weight, (*weights)/output_bias)
 ```
 
 `weights/` 是一组键。`*input` 和 `*output` 指向调用方提供的原键。调用只绑定参数位，张量在主存与显存间的传输由程序显式发起。

@@ -1,14 +1,14 @@
 lib tutorial/ {
     def cuda_predict(*deepx/model/mlp/Weights/ #host, *[2]float64 #features) -> (*[1]float64 #result) {
-        cuda/_h2d(*features) -> input:[2]float64
-        deepx/model/mlp/upload(*host/) -> weights/:deepx/model/mlp/Weights/
-        deepx/slots/forward(weights/, input) -> prediction:[1]float64, _
-        cuda/_d2h(prediction) -> *result
+        input:[2]float64 = cuda/_h2d(*features)
+        weights/:deepx/model/mlp/Weights/ = deepx/model/mlp/upload(*host/)
+        prediction:[1]float64, _ = deepx/slots/forward(weights/, input)
+        *result = cuda/_d2h(prediction)
     }
 
     def cuda_forward() -> () {
-        tutorial/sample() -> sample/:tutorial/Sample/
-        tutorial/cuda_predict(sample/weights/, sample/input) -> result:[1]float64
+        sample/:tutorial/Sample/ = tutorial/sample()
+        result:[1]float64 = tutorial/cuda_predict(sample/weights/, sample/input)
         _println(result[0])
     }
 }

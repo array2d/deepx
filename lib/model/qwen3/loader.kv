@@ -1,6 +1,6 @@
 lib deepx/model/qwen3/ {
     def locate(*[]char/utf8 #path) -> (*map #tensors, *map #metadata) {
-        gguf/_tensor(*path) -> *tensors/, *metadata/
+        *tensors/, *metadata/ = gguf/_tensor(*path)
     }
 
     def Weights/ {
@@ -15,13 +15,13 @@ lib deepx/model/qwen3/ {
     }
 
     def upload(*deepx/model/qwen3/Weights/ #source) -> (*deepx/model/qwen3/Weights/ #weights) {
-        cuda/_h2d((*source)/embedding) -> (*weights)/embedding
-        cuda/_h2d((*source)/scales) -> (*weights)/scales
-        cuda/_h2d((*source)/projection) -> (*weights)/projection
-        cuda/_h2d((*source)/headscales) -> (*weights)/headscales
-        cuda/_h2d((*source)/attention) -> (*weights)/attention
-        cuda/_h2d((*source)/gate) -> (*weights)/gate
-        cuda/_h2d((*source)/expansion) -> (*weights)/expansion
-        cuda/_h2d((*source)/contraction) -> (*weights)/contraction
+        (*weights)/embedding = cuda/_h2d((*source)/embedding)
+        (*weights)/scales = cuda/_h2d((*source)/scales)
+        (*weights)/projection = cuda/_h2d((*source)/projection)
+        (*weights)/headscales = cuda/_h2d((*source)/headscales)
+        (*weights)/attention = cuda/_h2d((*source)/attention)
+        (*weights)/gate = cuda/_h2d((*source)/gate)
+        (*weights)/expansion = cuda/_h2d((*source)/expansion)
+        (*weights)/contraction = cuda/_h2d((*source)/contraction)
     }
 }

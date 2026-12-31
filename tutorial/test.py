@@ -171,53 +171,53 @@ def compare_pytorch(data, step):
 
 def check_transform(store):
     source = """def install(*[]char/utf32 #source) -> (*[]char/utf32 #result) {
-    kvlang/_layout(*source) -> *result
+    *result = kvlang/_layout(*source)
 }
 def inspect(*[]char/utf32 #name) -> (*map #result) {
-    kvlang/_function(*name) -> *result/
+    *result/ = kvlang/_function(*name)
 }"""
     subprocess.run([tools / "kvlanglayout", "/dev/stdin", store], input=source, text=True, check=True, stdout=subprocess.DEVNULL)
     formulas = """def polynomial(*float64 #x) -> (*float64 #output) {
-    *x × *x + *x -> *output
+    *output = *x × *x + *x
 }
 def overwrite(*float64 #x) -> (*float64 #output) {
     value:float64 = *x
     value = value × value
-    value × *x + *x -> *output
+    *output = value × *x + *x
 }
 def ratio(*float64 #x, *float64 #y) -> (*float64 #output) {
-    (*x - *y) ÷ *y -> *output
+    *output = (*x - *y) ÷ *y
 }
 def broadcast(*[2]float64 #input, *float64 #bias) -> (*float64 #output) {
     left:float64 = (*input)[0] + *bias
     right:float64 = (*input)[1] + *bias
-    left × right + (*input)[0] -> *output
+    *output = left × right + (*input)[0]
 }
 def gather(*[3]float64 #input, *int64 #index) -> (*float64 #output) {
-    (*input)[*index] × (*input)[*index] + (*input)[0] -> *output
+    *output = (*input)[*index] × (*input)[*index] + (*input)[0]
 }
 def matrix(*[2,3]float64 #values) -> (*float64 #output) {
-    (*values)[1,2] × (*values)[0,2] - (*values)[1,2] -> *output
+    *output = (*values)[1,2] × (*values)[0,2] - (*values)[1,2]
 }
 def shared(*[2]float64 #input, *[2,2]float64 #weight, *[2]float64 #bias) -> (*[2]float64 #output) {
-    deepx/linear(*input, *weight, *bias) -> hidden:[]float64
-    deepx/linear(hidden, *weight, *bias) -> *output
+    hidden:[]float64 = deepx/linear(*input, *weight, *bias)
+    *output = deepx/linear(hidden, *weight, *bias)
 }
 def reuse(*[2]float64 #input, *[2,2]float64 #weight, *[2]float64 #bias) -> (*[2]float64 #output) {
-    deepx/linear(*input, *weight, *bias) -> hidden:[]float64
-    deepx/linear(hidden, *weight, *bias) -> next:[]float64
-    deepx/relu() -> hidden
-    deepx/linear(next, *weight, hidden) -> *output
+    hidden:[]float64 = deepx/linear(*input, *weight, *bias)
+    next:[]float64 = deepx/linear(hidden, *weight, *bias)
+    hidden = deepx/relu()
+    *output = deepx/linear(next, *weight, hidden)
 }
 def nested(*tutorial/Sample/ #sample) -> (*float64 #value) {
-    (*sample)/weights/hidden_weight[0,0] × (*sample)/weights/output_bias[0] -> *value
+    *value = (*sample)/weights/hidden_weight[0,0] × (*sample)/weights/output_bias[0]
 }
 def lookup(*[]float64 #vector, *[+]float64 #matrix, *int64 #position, *[]float64 #unused) -> (*float64 #value) {
-    (*vector)[*position] × (*matrix)[1,*position] + (*vector)[1] -> *value
+    *value = (*vector)[*position] × (*matrix)[1,*position] + (*vector)[1]
 }
 def effect(*float64 #x) -> (*float64 #output) {
     _println(*x)
-    *x -> *output
+    *output = *x
 }"""
     with connection(store) as handle:
         test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
@@ -230,7 +230,7 @@ def effect(*float64 #x) -> (*float64 #output) {
 
         assert transform("install", formulas) == ""
         assert transform("install", "def polynomial() -> () { missing() }").startswith("error:")
-        assert transform("install", "polynomial(1.0) -> result:float64") == "init"
+        assert transform("install", "result:float64 = polynomial(1.0)") == "init"
         differentiate = "deepx/train/differentiate"
         functions = ("polynomial", "overwrite", "ratio", "broadcast", "gather", "matrix", "shared", "reuse", "nested", "lookup")
         for name in functions:
@@ -252,7 +252,7 @@ def effect(*float64 #x) -> (*float64 #output) {
         assert calls.count("deepx/linear_backward") == 2 and "ndarray/_copy" not in calls, calls
         definition = inference.Definition(handle, test.space, "/lib/effect/")
         body = definition.get(".src")
-        definition.put(".src", body.replace(b"_println(*x)", b"*x + *x -> sum:float64"))
+        definition.put(".src", body.replace(b"_println(*x)", b"sum:float64 = *x + *x"))
         assert ".src does not match .param or .text" in transform(differentiate, "effect")
         definition.put(".src", body)
     print(f"PASS generated {len(functions)} backward functions before any sample, rejecting effects and inconsistent definitions", flush=True)
@@ -595,20 +595,20 @@ def verify_width(store, width, gpu):
             assert struct.unpack(f"<{len(values)}d", data.get("gradient/" + name)) == tuple(values), name
         if gpu:
             inference.publish_operators(store.encode(), handle, test.space, test.cuda_target(), plan)
-            uploads = "\n".join(f"    cuda/_h2d((*weights)/{field}) -> (*device)/{field}" for field in fields)
+            uploads = "\n".join(f"    (*device)/{field} = cuda/_h2d((*weights)/{field})" for field in fields)
             layout(f"""def upload(*{model}/Weights/ #weights) -> (*{model}/Weights/ #device) {{
 {uploads}
 }}
 def test_forward(*{model}/Weights/ #weights, *[2]float64 #input) -> (*[1]float64 #output, optional *[{width}]float64 #activation) {{
-    upload(*weights/) -> device/:{model}/Weights/
-    cuda/_h2d(*input) -> features:[2]float64
+    device/:{model}/Weights/ = upload(*weights/)
+    features:[2]float64 = cuda/_h2d(*input)
     if (isnullptr(activation)) {{
-        deepx/slots/forward(device/, features) -> prediction:[1]float64, _
-        cuda/_d2h(prediction) -> *output
+        prediction:[1]float64, _ = deepx/slots/forward(device/, features)
+        *output = cuda/_d2h(prediction)
     }} else {{
-        deepx/slots/forward(device/, features) -> result:[1]float64, saved:[{width}]float64
-        cuda/_d2h(result) -> *output
-        cuda/_d2h(saved) -> *activation
+        result:[1]float64, saved:[{width}]float64 = deepx/slots/forward(device/, features)
+        *output = cuda/_d2h(result)
+        *activation = cuda/_d2h(saved)
     }}
 }}""")
             for destination, retained in (("_", 0), ("device_activation", width)):

@@ -1,10 +1,10 @@
 lib deepx/model/qwen2/ {
     def locate(*[]char/utf8 #path) -> (*map #tensors) {
-        safetensors/_tensor(*path) -> *tensors/
+        *tensors/ = safetensors/_tensor(*path)
     }
 
     def quantize(*[+]uint16 #values) -> (*[+]uint8 #blocks) {
-        quantization/_q8_0(*values) -> *blocks
+        *blocks = quantization/_q8_0(*values)
     }
 
     def Weights/ {
@@ -18,12 +18,12 @@ lib deepx/model/qwen2/ {
     }
 
     def upload(*deepx/model/qwen2/Weights/ #source) -> (*deepx/model/qwen2/Weights/ #weights) {
-        cuda/_h2d((*source)/embedding) -> (*weights)/embedding
-        cuda/_h2d((*source)/scales) -> (*weights)/scales
-        cuda/_h2d((*source)/projection) -> (*weights)/projection
-        cuda/_h2d((*source)/attention) -> (*weights)/attention
-        cuda/_h2d((*source)/contraction) -> (*weights)/contraction
-        cuda/_h2d((*source)/bias) -> (*weights)/bias
-        cuda/_h2d((*source)/expansion) -> (*weights)/expansion
+        (*weights)/embedding = cuda/_h2d((*source)/embedding)
+        (*weights)/scales = cuda/_h2d((*source)/scales)
+        (*weights)/projection = cuda/_h2d((*source)/projection)
+        (*weights)/attention = cuda/_h2d((*source)/attention)
+        (*weights)/contraction = cuda/_h2d((*source)/contraction)
+        (*weights)/bias = cuda/_h2d((*source)/bias)
+        (*weights)/expansion = cuda/_h2d((*source)/expansion)
     }
 }
