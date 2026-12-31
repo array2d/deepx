@@ -652,7 +652,7 @@ def verify_handoff(store, profiler):
         (0, {"[CUDA memcpy DtoH]": 1}),
     ]:
         if steps:
-            command.append(f"--steps={steps}")
+            command.append(f"--pauseafterinstructions={steps}")
         if profiler:
             command = [profiler, "--csv", *command]
         process = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=60)
@@ -3521,7 +3521,7 @@ def start(library, name, reads, writes, steps=0, profiler=None, observe=None):
         command.extend("--read=" + key for key in reads)
         command.extend("--write=" + key for key in writes)
         if steps:
-            command.append(f"--steps={steps}")
+            command.append(f"--pauseafterinstructions={steps}")
         with tempfile.NamedTemporaryFile() if profiler else nullcontext() as trace:
             if profiler:
                 command = [profiler, "--force-overwrite", "--export-profile", trace.name, *command]
@@ -3929,7 +3929,7 @@ def generate(
                 if 0 < layer < library.geometry.layers:
                     break
             subprocess.run(
-                [test.runner, "resume", library.connection, identifier, "--steps=64"],
+                [test.runner, "resume", library.connection, identifier, "--pauseafterinstructions=64"],
                 capture_output=True,
                 check=True,
                 timeout=60,
@@ -4134,7 +4134,7 @@ def verify_history(library, references, profiler):
                     except FileNotFoundError:
                         pass
                 subprocess.run(
-                    [test.runner, "resume", library.connection, identifier, "--steps=48"],
+                    [test.runner, "resume", library.connection, identifier, "--pauseafterinstructions=48"],
                     capture_output=True,
                     check=True,
                     timeout=60,
@@ -4263,7 +4263,7 @@ def verify_client(library, arguments, examples, references):
         repeated = run(session="copy", prompt=prompt)
         assert repeated["cached"] == reuse and repeated["tokens"] == original["tokens"]
     drop_session(library.handle, target, branch)
-    result = run(session="stream", prompt=examples["beijing"], stream=True, steps=1900)
+    result = run(session="stream", prompt=examples["beijing"], stream=True, instruction_limit=1900)
     assert result["status"] == "paused" and records
     result = run(resume=result["vid"])
     assert [record["session"] for record in records] == ["stream"] * len(result["tokens"])
@@ -4482,7 +4482,7 @@ def check_batch(arguments, library):
                     ):
                         break
                     subprocess.run(
-                        [test.runner, "resume", library.connection, identifier, "--steps=128"],
+                        [test.runner, "resume", library.connection, identifier, "--pauseafterinstructions=128"],
                         capture_output=True,
                         check=True,
                         timeout=60,
@@ -6008,8 +6008,8 @@ def client_request(library, arguments, send, tokenizer=None, formatter=None, enc
         if arguments.resume is not None:
             identifier = arguments.resume
             command = [test.runner, "resume", library.connection, str(identifier)]
-            if arguments.steps:
-                command.append(f"--steps={arguments.steps}")
+            if arguments.instruction_limit:
+                command.append(f"--pauseafterinstructions={arguments.instruction_limit}")
             observe = None
             if lanes == 1 and read_key(library.handle, prefix + "stream", "bool").item():
                 previous = read_key(library.handle, prefix + "output", "int64")
@@ -6079,7 +6079,7 @@ def client_request(library, arguments, send, tokenizer=None, formatter=None, enc
                 policies = [(arguments.sampling, factor, limit, grammar)] * len(prompts)
                 reads, writes = batch_bindings(library, prefix, prompts, [limit] * len(prompts), policies=policies)
             observe = token_events(tokenizer, session, send, limit, library.geometry.stops) if arguments.stream else None
-            identifier = int(start(library, "generate", reads, writes, steps=arguments.steps, observe=observe)[0])
+            identifier = int(start(library, "generate", reads, writes, steps=arguments.instruction_limit, observe=observe)[0])
         state = thread_state(library, identifier)
         record = dict(session=session, vid=identifier, status=state)
         if state == "paused":
@@ -6227,7 +6227,7 @@ The host reads tokenizer and model configuration locally. The execution process 
     parser.add_argument("--context", type=int, choices=context_sizes)
     parser.add_argument("--chat", action="store_true")
     parser.add_argument("--stream", action="store_true")
-    parser.add_argument("--steps", type=int, default=0)
+    parser.add_argument("--pauseafterinstructions", dest="instruction_limit", metavar="N", type=int, default=0)
     parser.add_argument("--new-tokens", type=int, default=12)
     parser.add_argument("--repetition-penalty", type=float, default=1.0)
     for name, default in vars(Sampling()).items():
@@ -6288,8 +6288,8 @@ The host reads tokenizer and model configuration locally. The execution process 
         parser.error("--compile-cpu requires a model being published or verified")
     if (arguments.context is not None or arguments.lanes is not None) and (arguments.store or arguments.model is None):
         parser.error("--context and --lanes are fixed when publishing a model")
-    if arguments.steps < 0 or (arguments.steps and not stepwise):
-        parser.error("--steps requires --prompt, --batch or --resume and a positive count")
+    if arguments.instruction_limit < 0 or (arguments.instruction_limit and not stepwise):
+        parser.error("--pauseafterinstructions requires --prompt, --batch or --resume and a positive count")
     if arguments.deepx_infer and not arguments.model:
         parser.error("--deepx-infer requires --model")
     database = arguments.publish.resolve() if arguments.publish else Path(directory)
