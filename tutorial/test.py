@@ -42,11 +42,12 @@ def prepare(store):
         invalid.write_bytes(tensor.read_bytes().replace(b"\n", b" on gpu/nvidia\n", 1))
         rejected = subprocess.run([tools / "rwkernellayout", store, "clang", invalid], capture_output=True)
         assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"unsupported c" in rejected.stderr, rejected
-    kernels = ("_assert", "_copy", "_println", "ndarray/_at", "ndarray/_set", "ndarray/_fill",
+    kernels = ("_assert", "_copy", "stdout/_write", "ndarray/_at", "ndarray/_set", "ndarray/_fill",
                "ndarray/_copy", "ndarray/_numel", "ndarray/_shape", "ndarray/_reinterpret", "ndarray/_reshape",
                "networld/fs/_read", "string/_encode", "string/_cmp", "struct/_new")
     subprocess.run([tools / "rwkernellayout", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
                     tensor, project / "lib/gguf/_tensor.c", project / "lib/quantization/_q8_0.c"], check=True)
+    subprocess.run([command, kvlang / "stdlib/print.kv", store], check=True, stdout=subprocess.DEVNULL)
     with connection(store) as handle:
         check_operator_parameters(handle, "gguf/_tensor", ["[]char/utf8|[]char/utf32"], ["map", "map"])
         check_operator_parameters(handle, "quantization/_q8_0", ["[+]float32|[+]uint16"], ["[+]uint8"])
@@ -224,7 +225,7 @@ def conditional(*float64 #x) -> (*float64 #output) {
     if (*x > 0.0) { *output = *x }
 }
 def effect(*float64 #x) -> (*float64 #output) {
-    _println(*x)
+    println(*x)
     *output = *x
 }"""
     with connection(store) as handle:
@@ -243,7 +244,7 @@ def effect(*float64 #x) -> (*float64 #output) {
         functions = ("polynomial", "overwrite", "ratio", "broadcast", "gather", "matrix", "shared", "reuse", "nested", "lookup")
         for name in functions:
             assert transform(differentiate, name) == "derivative/" + name, name
-        assert transform(differentiate, "effect") == "error: effect:2:5 .text/[1,0] no derivative for _println"
+        assert transform(differentiate, "effect") == "error: effect:2:5 .text/[1,0] no derivative for println"
         assert transform(differentiate, "conditional") == "error: conditional .param/[0,1] expected a mandatory W float64 scalar or array"
         for name in ("missing", "kvlang/_layout"):
             assert transform(differentiate, name).startswith("error: expected rwfunc"), name
@@ -261,7 +262,7 @@ def effect(*float64 #x) -> (*float64 #output) {
         assert calls.count("deepx/linear_backward") == 2 and "ndarray/_copy" not in calls, calls
         definition = inference.Definition(handle, test.space, "/lib/effect/")
         body = definition.get(".src")
-        definition.put(".src", body.replace(b"_println(*x)", b"sum:float64 = *x + *x"))
+        definition.put(".src", body.replace(b"println(*x)", b"sum:float64 = *x + *x"))
         assert ".src does not match .param or .text" in transform(differentiate, "effect")
         definition.put(".src", body)
     print(f"PASS generated {len(functions)} backward functions before any sample, rejecting effects and inconsistent definitions", flush=True)

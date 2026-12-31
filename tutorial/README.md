@@ -28,10 +28,10 @@ space="shm://$directory/library"
 tools=../kvlang/bin
 kernels=../kvlang/rwkernel
 "$tools/rwkernellayout" "$space" clang \
-  "$kernels"/{_assert,_copy,_println,ndarray/{_at,_set,_fill,_copy,_numel,_shape,_reinterpret,_reshape},networld/fs/_read}.c \
+  "$kernels"/{_assert,_copy,stdout/_write,ndarray/{_at,_set,_fill,_copy,_numel,_shape,_reinterpret,_reshape},networld/fs/_read}.c \
   "$kernels"/{string/{_encode,_cmp,_len,_formatint,_find,_concat,_slice},struct/_new,map/_new,kvspace/{_listlen,_listat},kvlang/{_resolvekey,_function,_layout}}.c \
   lib/safetensors/_tensor.c
-for source in lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer,differentiate}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward}.kv
+for source in ../kvlang/stdlib/print.kv lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer,differentiate}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward}.kv
 do
   "$tools/kvlanglayout" "$source" "$space" >/dev/null
 done
@@ -62,8 +62,8 @@ prediction:[1]float64, _ = deepx/model/mlp/forward(sample/weights/, sample/input
 def differentiate() -> (/lib/) {
     (/lib/, model:[]char/utf32) = deepx/train/differentiate("deepx/model/mlp/forward")
     (/lib/, objective:[]char/utf32) = deepx/train/differentiate("deepx/train/half_squared_error")
-    _println(model)
-    _println(objective)
+    println(model)
+    println(objective)
 }
 ```
 

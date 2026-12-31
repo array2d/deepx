@@ -168,7 +168,7 @@ lib deepx/infer/ {
                     *position = index
                     token = host[row]
                     (*tokens)[produced] = token
-                    if (*stream) { _println(produced, token) }
+                    if (*stream) { println(produced, token) }
                     produced = produced + 1
                     row = row + 1
                     stopped = token == 151645 || token == 151643

@@ -108,7 +108,7 @@ def separate_handoff() -> () {{
     weights/:deepx/model/mlp/Weights/ = deepx/model/mlp/upload(sample/weights/)
     prediction:[1]float64 = deepx/slots/separate(weights/, input)
     result:[1]float64 = cuda/_d2h(prediction)
-    _println(result[0])
+    println(result[0])
 }}
 """
 
@@ -277,7 +277,7 @@ def layout(store, interface, testing):
             "clang",
             "rwkernel/_assert.c",
             "rwkernel/_copy.c",
-            "rwkernel/_println.c",
+            "rwkernel/stdout/_write.c",
             "rwkernel/struct/_new.c",
             "rwkernel/ndarray/_at.c",
             "rwkernel/ndarray/_fill.c",
@@ -298,7 +298,7 @@ def layout(store, interface, testing):
         check=True,
     )
     model = deepx / "model/mlp"
-    for path in (deepx / "linear.kv", model / "loader.kv", model / "forward.kv"):
+    for path in (project / "stdlib/print.kv", deepx / "linear.kv", model / "loader.kv", model / "forward.kv"):
         subprocess.run([command, path, store], check=True, stdout=subprocess.DEVNULL)
     plan = plan_forward(store, interface, testing)
     for path in (tutorial / "mlp.kv", tutorial / "04-cuda.kv"):
@@ -3268,6 +3268,8 @@ def place_model(library, layout_only, report=None):
         check=True,
         stdout=subprocess.DEVNULL,
     )
+    subprocess.run([project / "bin/kvlanglayout", project / "stdlib/print.kv", library.connection],
+                   check=True, stdout=subprocess.DEVNULL)
     operations = decoder_operations(geometry)
     implementations = decoder_definitions(geometry, operations)
     groups = [operations]

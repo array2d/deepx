@@ -2,6 +2,6 @@ lib tutorial/ {
     def forward() -> () {
         sample/:tutorial/Sample/ = tutorial/sample()
         prediction:[1]float64, _ = deepx/model/mlp/forward(sample/weights/, sample/input)
-        _println(prediction[0])
+        println(prediction[0])
     }
 }

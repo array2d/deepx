@@ -151,7 +151,7 @@ lib deepx/infer/batch/ {
                     produced:int64 = (*counts)[request]
                     (*output)[produced × width + request] = token
                     (*counts)[request] = produced + 1
-                    if (*stream) { _println(request, token) }
+                    if (*stream) { println(request, token) }
                     if (produced + 1 == (*schedule)/limits[lane] || token == 151645 || token == 151643) {
                         (*owners)[lane] = -1
                         completed = completed + 1

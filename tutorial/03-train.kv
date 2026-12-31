@@ -17,10 +17,10 @@ lib tutorial/ {
         step:int64 = 0
         while (step < 8) {
             sample/weights/, loss:float64 = tutorial/step(sample/input, sample/target, 0.005)
-            _println(step, loss)
+            println(step, loss)
             step = step + 1
         }
         prediction:[1]float64, _ = deepx/model/mlp/forward(sample/weights/, sample/input)
-        _println(prediction[0])
+        println(prediction[0])
     }
 }
