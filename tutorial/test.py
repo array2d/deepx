@@ -42,7 +42,7 @@ def prepare(store):
         invalid.write_bytes(tensor.read_bytes().replace(b"\n", b" on gpu/nvidia\n", 1))
         rejected = subprocess.run([tools / "rwkernellayout", store, "clang", invalid], capture_output=True)
         assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"unsupported c" in rejected.stderr, rejected
-    kernels = ("_assert", "_copy", "stdout/_write", "ndarray/_at", "ndarray/_set", "ndarray/_fill",
+    kernels = ("_assert", "_copy", "stdio/_write", "stdio/_writeerror", "ndarray/_at", "ndarray/_set", "ndarray/_fill",
                "ndarray/_copy", "ndarray/_numel", "ndarray/_shape", "ndarray/_reinterpret", "ndarray/_reshape",
                "networld/fs/_read", "string/_encode", "string/_cmp", "struct/_new")
     subprocess.run([tools / "rwkernellayout", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
