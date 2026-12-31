@@ -21,8 +21,8 @@ lib deepx/infer/ {
         *deepx/model/Weights/ #weights,
         *[]int64 #prompt, *int64 #limit, *deepx/infer/Sampling/ #sampling, *bool #reuse, *bool #batch, *bool #stream, *bool #verify_history, *int64 #lookup, *[]int64 #grammar
     ) -> (
-        inplace *[24,2,512,2,64]float32 #cache, inplace *[512]int64 #history, inplace *int64 #position, inplace *[512,896]float32 #representations,
-        inplace *[]int64 #tokens, *int64 #count, *int64 #reused
+        *[24,2,512,2,64]float32 #cache, *[512]int64 #history, *int64 #position, *[512,896]float32 #representations,
+        *[]int64 #tokens, *int64 #count, *int64 #reused
     ) {
         started:int64 = time/_now()
         context_capacity:int64 = 512

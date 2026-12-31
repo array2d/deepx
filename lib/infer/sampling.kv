@@ -10,7 +10,7 @@ lib deepx/infer/ {
         draws:[]float64
     }
 
-    def transition(*[]int64 #grammar, *int64 #token) -> (inplace *int64 #node) {
+    def transition(*[]int64 #grammar, *int64 #token) -> (*int64 #node) {
         left:int64 = 0
         right:int64 = (*grammar)[*node]
         while (left < right) {

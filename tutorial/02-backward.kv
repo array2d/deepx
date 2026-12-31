@@ -1,7 +1,7 @@
 lib tutorial/ {
-    def differentiate() -> () {
-        model:[]char/utf32 = deepx/train/differentiate("deepx/model/mlp/forward")
-        objective:[]char/utf32 = deepx/train/differentiate("deepx/train/half_squared_error")
+    def differentiate() -> (/lib/) {
+        (/lib/, model:[]char/utf32) = deepx/train/differentiate("deepx/model/mlp/forward")
+        (/lib/, objective:[]char/utf32) = deepx/train/differentiate("deepx/train/half_squared_error")
         _println(model)
         _println(objective)
     }

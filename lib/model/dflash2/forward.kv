@@ -7,7 +7,7 @@ lib deepx/model/dflash2/ {
 
     def schedule(
         *int64 #limit, *int64 #produced, *int64 #cost, *int64 #proposed, *int64 #accepted, *int64 #repeat
-    ) -> (inplace *bool #enabled, *bool #draft) {
+    ) -> (*bool #enabled, *bool #draft) {
         if (*enabled) {
             *enabled = *produced + 8 <= *limit && *accepted >= (*proposed ÷ 7) × (*cost - 1)
         }
@@ -33,7 +33,7 @@ lib deepx/model/dflash2/ {
     def update(
         *deepx/model/dflash2/Weights/ #weights,
         *[32,20480]float32 #features, *int64 #position, *int64 #rows
-    ) -> (inplace *deepx/model/dflash2/Buffers/ #state) {
+    ) -> (*deepx/model/dflash2/Buffers/ #state) {
         (*state)/hidden = deepx/model/dflash2/_update/_fusion((*weights)/fusion, *rows, *features)
         (*state)/normalized = deepx/model/dflash2/_update/_normalize((*weights)/scales, 11, *rows, (*state)/hidden)
         layer:int64 = 0
@@ -48,7 +48,7 @@ lib deepx/model/dflash2/ {
         *deepx/model/dflash2/Weights/ #weights,
         *[151936,128,34]uint8 #embedding, *[151936,128,34]uint8 #classifier,
         *int64 #anchor, *int64 #position, *int64 #begin
-    ) -> (inplace *deepx/model/dflash2/Buffers/ #state, inplace *[512]int64 #sequence, inplace *int64 #proposed) {
+    ) -> (*deepx/model/dflash2/Buffers/ #state, *[512]int64 #sequence, *int64 #proposed) {
         masked:[512]int64 = deepx/model/dflash2/_propose/_mask(*anchor)
         (*state)/hidden = deepx/_transform/_embedding(*embedding, masked, 0, 8)
         phase:int64 = 0

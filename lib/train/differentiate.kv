@@ -25,7 +25,7 @@ lib deepx/train/differentiation/ {
         } else { *kind = type }
     }
 
-    def input(*[]char/utf32 #identity, *[]char/utf32 #kind, *[]char/utf32 #argument, *[]char/utf32 #destination) -> (inplace *deepx/train/differentiation/Program/ #program) {
+    def input(*[]char/utf32 #identity, *[]char/utf32 #kind, *[]char/utf32 #argument, *[]char/utf32 #destination) -> (*deepx/train/differentiation/Program/ #program) {
         key:[]char/utf8 = string/_encode(*identity)
         (*program)/types/{key} = *kind
         (*program)/destinations/{key} = *destination
@@ -35,7 +35,7 @@ lib deepx/train/differentiation/ {
         } else { (*program)/zeros/{key} = "ndarray/_fill(0.0)" }
     }
 
-    def operand(*map #function, *int64 #row, *int64 #column) -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #value, *[]char/utf32 #symbol) {
+    def operand(*map #function, *int64 #row, *int64 #column) -> (*deepx/train/differentiation/Program/ #program, *[]char/utf32 #value, *[]char/utf32 #symbol) {
         position:[2]int64 = ndarray/_fill(*row,*column)
         slot:[]char/utf32 = (*function)/names/{position}
         kind:[]char/utf32 = (*function)/types/{position}
@@ -79,7 +79,7 @@ lib deepx/train/differentiation/ {
         *symbol = local
     }
 
-    def tensor_target(*[]char/utf32 #symbol, *[]char/utf32 #local, *[]char/utf32 #kind) -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #binding) {
+    def tensor_target(*[]char/utf32 #symbol, *[]char/utf32 #local, *[]char/utf32 #kind) -> (*deepx/train/differentiation/Program/ #program, *[]char/utf32 #binding) {
         if (string/_find(*symbol,"input") == 0) {
             if ((*program)/uses/{*symbol} == 1) {
                 key:[]char/utf8 = string/_encode(*symbol)
@@ -91,11 +91,11 @@ lib deepx/train/differentiation/ {
         *binding = *local + ":" + *kind
     }
 
-    def require(*[]char/utf32 #symbol) -> (inplace *deepx/train/differentiation/Program/ #program) {
+    def require(*[]char/utf32 #symbol) -> (*deepx/train/differentiation/Program/ #program) {
         if (string/_find(*symbol,"value") == 0) { (*program)/required/{*symbol} = 1 }
     }
 
-    def contribute(*[]char/utf32 #symbol, *[]char/utf32 #expression) -> (inplace *deepx/train/differentiation/Program/ #program) {
+    def contribute(*[]char/utf32 #symbol, *[]char/utf32 #expression) -> (*deepx/train/differentiation/Program/ #program) {
         if (string/_len(*symbol) == 0) { return }
         key:[]char/utf8 = string/_encode(*symbol)
         previous:[]char/utf32 = (*program)/derivatives/{key}
@@ -156,7 +156,7 @@ lib deepx/train/differentiation/ {
         } else { *target = *row }
     }
 
-    def finish() -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #failure) {
+    def finish() -> (*deepx/train/differentiation/Program/ #program, *[]char/utf32 #failure) {
         if (string/_len((*program)/result) == 0) {
             *failure = "missing primary result"
             return
@@ -194,7 +194,7 @@ lib deepx/train/differentiation/ {
         *indices = positions
     }
 
-    def scatter(*[]char/utf32 #symbol, *[]char/utf32 #indices, *[]char/utf32 #upstream, *[]char/utf32 #number) -> (inplace *deepx/train/differentiation/Program/ #program) {
+    def scatter(*[]char/utf32 #symbol, *[]char/utf32 #indices, *[]char/utf32 #upstream, *[]char/utf32 #number) -> (*deepx/train/differentiation/Program/ #program) {
         key:[]char/utf8 = string/_encode(*symbol)
         previous:[]char/utf32 = (*program)/derivatives/{key}
         result:[]char/utf32 = previous
@@ -210,7 +210,7 @@ lib deepx/train/differentiation/ {
         (*program)/reverse = (*program)/reverse + "    " + element + " = " + element + " + (" + *upstream + ")\n"
     }
 
-    def transform(*map #function, *int64 #row) -> (inplace *deepx/train/differentiation/Program/ #program, *[]char/utf32 #failure) {
+    def transform(*map #function, *int64 #row) -> (*deepx/train/differentiation/Program/ #program, *[]char/utf32 #failure) {
         address:[2]int64 = ndarray/_fill(*row,0)
         instruction:[]char/utf32 = (*function)/names/{address}
         if (string/_cmp(instruction,"_return") == 0) {
@@ -374,7 +374,7 @@ lib deepx/train/differentiation/ {
 }
 
 lib deepx/train/ {
-    def differentiate(*[]char/utf32 #function) -> (*[]char/utf32 #backward) {
+    def differentiate(*[]char/utf32 #function) -> (/lib/, *[]char/utf32 #backward) {
         original/:map = kvlang/_function(*function)
         error:[]char/utf32 = original/error
         if (string/_len(error) > 0) {
@@ -393,6 +393,7 @@ lib deepx/train/ {
         }
         pointer:int64 = 4
         optional_pointer:int64 = 5
+        required_read:int64 = 8
         if (writes == 2) {
             auxiliary:[]char/utf32, auxiliary_flags:int64 = deepx/train/differentiation/parameter(original/,2)
             if (auxiliary_flags != optional_pointer) {
@@ -406,7 +407,7 @@ lib deepx/train/ {
             number:[]char/utf32 = string/_formatint(index,10)
             discrete:bool = string/_cmp(kind,"int64") == 0
             group:bool = string/_find(kind,"/") >= 0 && string/_find(kind,"[") != 0
-            if (flags != pointer || (!discrete && !group && string/_cmp(kind,"float64") != 0 && string/_find(kind,"]float64") < 0)) {
+            if ((flags != pointer && flags != pointer + required_read) || (!discrete && !group && string/_cmp(kind,"float64") != 0 && string/_find(kind,"]float64") < 0)) {
                 *backward = "error: " + *function + " .param/[0,-" + number + "] unsupported input " + kind
                 return
             }
@@ -426,7 +427,7 @@ lib deepx/train/ {
             return
         }
         if (result_flags != pointer || (string/_cmp(result,"float64") != 0 && string/_find(result,"]float64") < 0)) {
-            *backward = "error: " + *function + " .param/[0,1] unsupported output " + result
+            *backward = "error: " + *function + " .param/[0,1] expected a mandatory W float64 scalar or array"
             return
         }
         program/, problem:[]char/utf32 = deepx/train/differentiation/transform(original/,1)
@@ -437,7 +438,7 @@ lib deepx/train/ {
         assignments:[]char/utf32 = deepx/train/differentiation/outputs(program/)
         name:[]char/utf32 = "derivative/" + *function
         signature:[]char/utf32 = "def " + name + "(" + inputs + "*" + result + " #upstream) -> (" + outputs + ") {\n"
-        status:[]char/utf32 = kvlang/_layout(signature + program/declarations + program/reverse + assignments + "}\n")
+        (/lib/, status:[]char/utf32) = kvlang/_layout(signature + program/declarations + program/reverse + assignments + "}\n")
         if (string/_len(status) > 0) {
             *backward = status
             return

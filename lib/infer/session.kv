@@ -27,8 +27,8 @@ lib deepx/infer/ {
         *deepx/model/Weights/ #weights,
         *[]int64 #prompt, *int64 #begin, *bool #batch
     ) -> (
-        inplace *[24,2,512,2,64]float32 #cache, inplace *[512,896]float32 #representations, inplace *deepx/transformer/ #state,
-        inplace *[512]int64 #sequence, *[151936]float32 #scores
+        *[24,2,512,2,64]float32 #cache, *[512,896]float32 #representations, *deepx/transformer/ #state,
+        *[512]int64 #sequence, *[151936]float32 #scores
     ) {
         length:int64 = ndarray/_numel(*prompt)
         input:[]int64 = cuda/_h2d(*prompt)
@@ -53,7 +53,7 @@ lib deepx/infer/ {
     def inspect(
         *deepx/model/Weights/ #weights,
         *[]int64 #prompt, *bool #batch
-    ) -> (inplace *[24,2,512,2,64]float32 #cache, inplace *[512,896]float32 #representations, *[151936]float32 #snapshot) {
+    ) -> (*[24,2,512,2,64]float32 #cache, *[512,896]float32 #representations, *[151936]float32 #snapshot) {
         *cache, *representations, state/:deepx/transformer/, sequence:[512]int64, scores:[151936]float32 = deepx/infer/prefill(*weights/, *prompt, 0, *batch)
         *snapshot = cuda/_d2h(scores)
     }
