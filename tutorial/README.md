@@ -47,7 +47,7 @@ done
 打开 [forward](../lib/model/mlp/forward.kv)。两个[线性层](../lib/linear.kv)之间有一次 ReLU，把负数置零。输入 `[1, -2]` 经第一层得到 `[1, -1, -3, 3]`，激活后为 `[1, 0, 0, 3]`。第二层算出 `1×1 + 0×(−1) + 0×2 + 3×3 + 0.5 = 10.5`。
 
 ```kv
-deepx/model/mlp/forward(sample/weights/, sample/input) -> prediction:[1]float64, _
+prediction:[1]float64, _ = deepx/model/mlp/forward(sample/weights/, sample/input)
 ```
 
 `sample/weights/` 是一组权重键。最后一个写参用 `_` 占位，表示这次没有绑定可选的激活值输出。
@@ -57,8 +57,8 @@ deepx/model/mlp/forward(sample/weights/, sample/input) -> prediction:[1]float64,
 [第二课](02-backward.kv)把函数名传给[求导函数](../lib/train/differentiate.kv)。名字使用完整调用路径，省去 `/lib/`。
 
 ```kv
-deepx/train/differentiate("deepx/model/mlp/forward") -> model:[]char/utf32
-deepx/train/differentiate("deepx/train/half_squared_error") -> objective:[]char/utf32
+model:[]char/utf32 = deepx/train/differentiate("deepx/model/mlp/forward")
+objective:[]char/utf32 = deepx/train/differentiate("deepx/train/half_squared_error")
 ```
 
 `kvlang/_function` 读取参数、带类型的指令和源码位置。DeepX 按写入顺序区分同名值，逆序累加每次使用产生的梯度，再用 `kvlang/_layout` 登记两个普通函数。此时还没有输入样本。成功时返回下列调用名，修改前向或损失定义后需要重新求导。
@@ -100,7 +100,7 @@ derivative/deepx/train/half_squared_error
 [第三课](03-train.kv)连续使用同一个样本。每步先用同一份权重完成前向和反向，再执行[梯度下降](../lib/train/optimizer.kv)。定义中的 `inplace` 允许读写原键，调用时 `sample/weights/` 只出现一次。
 
 ```kv
-tutorial/step(sample/input, sample/target, 0.005) -> sample/weights/, loss:float64
+sample/weights/, loss:float64 = tutorial/step(sample/input, sample/target, 0.005)
 ```
 
 步号从 0 开始。每行损失属于本次更新前的权重。步号 7 对应的损失约为 `0.400221`，第 8 次更新后的预测为 `2.1673321936169243`，据此算得损失约为 `0.222666`。这组数值用来核对梯度和更新顺序。

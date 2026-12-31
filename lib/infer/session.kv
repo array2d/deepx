@@ -1,26 +1,26 @@
 lib deepx/infer/ {
     def initialize() -> (*[24,2,512,2,64]float32 #cache, *[512]int64 #history, *int64 #position, *[512,896]float32 #representations) {
-        deepx/infer/_initialize/_initialize() -> *cache, *representations
-        ndarray/_fill() -> *history
-        0 -> *position
+        *cache, *representations = deepx/infer/_initialize/_initialize()
+        *history = ndarray/_fill()
+        *position = 0
     }
 
     def fork(
         *[24,2,512,2,64]float32 #source, *[512]int64 #previous, *int64 #length, *[512,896]float32 #states
     ) -> (*[24,2,512,2,64]float32 #cache, *[512]int64 #history, *int64 #position, *[512,896]float32 #representations) {
-        deepx/infer/_fork/_fork(*source, *length, *states) -> *cache, *representations
-        ndarray/_fill() -> prefix:[512]int64
+        *cache, *representations = deepx/infer/_fork/_fork(*source, *length, *states)
+        prefix:[512]int64 = ndarray/_fill()
         index:int64 = 0
         while (index < *length) {
-            (*previous)[index] -> prefix[index]
+            prefix[index] = (*previous)[index]
             index = index + 1
         }
-        ndarray/_copy(prefix) -> *history
-        *length -> *position
+        *history = ndarray/_copy(prefix)
+        *position = *length
     }
 
     def inspect_cache(*[24,2,512,2,64]float32 #cache) -> (*[24,2,512,2,64]float32 #snapshot) {
-        cuda/_d2h(*cache) -> *snapshot
+        *snapshot = cuda/_d2h(*cache)
     }
 
     def prefill(
@@ -30,10 +30,10 @@ lib deepx/infer/ {
         inplace *[24,2,512,2,64]float32 #cache, inplace *[512,896]float32 #representations, inplace *deepx/transformer/ #state,
         inplace *[512]int64 #sequence, *[151936]float32 #scores
     ) {
-        ndarray/_numel(*prompt) -> length:int64
-        cuda/_h2d(*prompt) -> input:[]int64
-        deepx/infer/_prefill/_prefix(input) -> *sequence
-        *begin -> index:int64
+        length:int64 = ndarray/_numel(*prompt)
+        input:[]int64 = cuda/_h2d(*prompt)
+        *sequence = deepx/infer/_prefill/_prefix(input)
+        index:int64 = *begin
         while (index < length) {
             rows:int64 = 1
             if (*batch) {
@@ -41,11 +41,11 @@ lib deepx/infer/ {
                 if (rows > 32) { rows = 32 }
             }
             if (index + rows < length) {
-                deepx/model/forward(*weights/, *sequence, index, rows) -> *cache, *state/, _
+                *cache, *state/, _ = deepx/model/forward(*weights/, *sequence, index, rows)
             } else {
-                deepx/model/forward(*weights/, *sequence, index, rows) -> *cache, *state/, *scores
+                *cache, *state/, *scores = deepx/model/forward(*weights/, *sequence, index, rows)
             }
-            deepx/infer/_prefill/_remember((*state)/hidden, index, rows) -> *representations
+            *representations = deepx/infer/_prefill/_remember((*state)/hidden, index, rows)
             index = index + rows
         }
     }
@@ -54,7 +54,7 @@ lib deepx/infer/ {
         *deepx/model/Weights/ #weights,
         *[]int64 #prompt, *bool #batch
     ) -> (inplace *[24,2,512,2,64]float32 #cache, inplace *[512,896]float32 #representations, *[151936]float32 #snapshot) {
-        deepx/infer/prefill(*weights/, *prompt, 0, *batch) -> *cache, *representations, state/:deepx/transformer/, sequence:[512]int64, scores:[151936]float32
-        cuda/_d2h(scores) -> *snapshot
+        *cache, *representations, state/:deepx/transformer/, sequence:[512]int64, scores:[151936]float32 = deepx/infer/prefill(*weights/, *prompt, 0, *batch)
+        *snapshot = cuda/_d2h(scores)
     }
 }

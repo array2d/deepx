@@ -7,33 +7,33 @@ lib deepx/model/mlp/ {
     }
 
     def locate(*[]char/utf8 #path) -> (*map #tensors) {
-        safetensors/_tensor(*path) -> *tensors/
+        *tensors/ = safetensors/_tensor(*path)
     }
 
     def read_tensor(*[]char/utf8 #path, *map #tensor) -> (*[+]float64 #values) {
-        string/_encode((*tensor)/dtype) -> dtype:[]char/utf32
-        string/_cmp(dtype, "F64") -> order:int64
-        ndarray/_numel((*tensor)/shape) -> rank:int64
+        dtype:[]char/utf32 = string/_encode((*tensor)/dtype)
+        order:int64 = string/_cmp(dtype, "F64")
+        rank:int64 = ndarray/_numel((*tensor)/shape)
         if (order != 0 || rank < 1 || rank > 2) { return }
-        networld/fs/_read(*path, (*tensor)/offset, (*tensor)/length) -> bytes:[]uint8
-        ndarray/_reinterpret(bytes) -> flat:[+]float64
+        bytes:[]uint8 = networld/fs/_read(*path, (*tensor)/offset, (*tensor)/length)
+        flat:[+]float64 = ndarray/_reinterpret(bytes)
         if (rank == 2) {
-            ndarray/_reshape((*tensor)/shape[0], (*tensor)/shape[1]) -> flat
+            flat = ndarray/_reshape((*tensor)/shape[0], (*tensor)/shape[1])
         }
-        ndarray/_copy(flat) -> *values
+        *values = ndarray/_copy(flat)
     }
 
     def load(*[]char/utf8 #path, *map #tensors) -> (*deepx/model/mlp/Weights/ #weights) {
-        deepx/model/mlp/read_tensor(*path, (*tensors)/hidden_weight/) -> (*weights)/hidden_weight
-        deepx/model/mlp/read_tensor(*path, (*tensors)/hidden_bias/) -> (*weights)/hidden_bias
-        deepx/model/mlp/read_tensor(*path, (*tensors)/output_weight/) -> (*weights)/output_weight
-        deepx/model/mlp/read_tensor(*path, (*tensors)/output_bias/) -> (*weights)/output_bias
+        (*weights)/hidden_weight = deepx/model/mlp/read_tensor(*path, (*tensors)/hidden_weight/)
+        (*weights)/hidden_bias = deepx/model/mlp/read_tensor(*path, (*tensors)/hidden_bias/)
+        (*weights)/output_weight = deepx/model/mlp/read_tensor(*path, (*tensors)/output_weight/)
+        (*weights)/output_bias = deepx/model/mlp/read_tensor(*path, (*tensors)/output_bias/)
     }
 
     def upload(*deepx/model/mlp/Weights/ #host) -> (*deepx/model/mlp/Weights/ #device) {
-        cuda/_h2d((*host)/hidden_weight) -> (*device)/hidden_weight
-        cuda/_h2d((*host)/hidden_bias) -> (*device)/hidden_bias
-        cuda/_h2d((*host)/output_weight) -> (*device)/output_weight
-        cuda/_h2d((*host)/output_bias) -> (*device)/output_bias
+        (*device)/hidden_weight = cuda/_h2d((*host)/hidden_weight)
+        (*device)/hidden_bias = cuda/_h2d((*host)/hidden_bias)
+        (*device)/output_weight = cuda/_h2d((*host)/output_weight)
+        (*device)/output_bias = cuda/_h2d((*host)/output_bias)
     }
 }

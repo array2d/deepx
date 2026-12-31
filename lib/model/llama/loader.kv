@@ -1,10 +1,10 @@
 lib deepx/model/llama/ {
     def locate(*[]char/utf8 #path) -> (*map #tensors) {
-        safetensors/_tensor(*path) -> *tensors/
+        *tensors/ = safetensors/_tensor(*path)
     }
 
     def quantize(*[+]uint16 #values) -> (*[+]uint8 #blocks) {
-        quantization/_q8_0(*values) -> *blocks
+        *blocks = quantization/_q8_0(*values)
     }
 
     def Weights/ {
@@ -19,13 +19,13 @@ lib deepx/model/llama/ {
     }
 
     def upload(*deepx/model/llama/Weights/ #source) -> (*deepx/model/llama/Weights/ #weights) {
-        cuda/_h2d((*source)/embedding) -> (*weights)/embedding
-        cuda/_h2d((*source)/scales) -> (*weights)/scales
-        cuda/_h2d((*source)/projection) -> (*weights)/projection
-        cuda/_h2d((*source)/attention) -> (*weights)/attention
-        cuda/_h2d((*source)/contraction) -> (*weights)/contraction
-        cuda/_h2d((*source)/gate) -> (*weights)/gate
-        cuda/_h2d((*source)/expansion) -> (*weights)/expansion
-        cuda/_h2d((*source)/classifier) -> (*weights)/classifier
+        (*weights)/embedding = cuda/_h2d((*source)/embedding)
+        (*weights)/scales = cuda/_h2d((*source)/scales)
+        (*weights)/projection = cuda/_h2d((*source)/projection)
+        (*weights)/attention = cuda/_h2d((*source)/attention)
+        (*weights)/contraction = cuda/_h2d((*source)/contraction)
+        (*weights)/gate = cuda/_h2d((*source)/gate)
+        (*weights)/expansion = cuda/_h2d((*source)/expansion)
+        (*weights)/classifier = cuda/_h2d((*source)/classifier)
     }
 }

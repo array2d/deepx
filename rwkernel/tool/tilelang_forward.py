@@ -65,14 +65,14 @@ def caller():
         arguments = [f"input{number}_{index}" for index in range(math.prod(shape))]
         names.extend(arguments)
         values = ", ".join(f"*{argument}" for argument in arguments)
-        body.append(f"    ndarray/_fill({values}) -> {destination}")
-    body.append("    cuda/_h2d(input) -> tensor0:[2]float64")
-    body.append("    deepx/model/mlp/upload(host/) -> weights/:deepx/model/mlp/Weights/")
+        body.append(f"    {destination} = ndarray/_fill({values})")
+    body.append("    tensor0:[2]float64 = cuda/_h2d(input)")
+    body.append("    weights/:deepx/model/mlp/Weights/ = deepx/model/mlp/upload(host/)")
     parameters = ", ".join(f"*float64 #{name}" for name in names)
     statements = "\n".join(body)
     outputs = ", ".join(f"*float64 #value{index}" for index in range(8))
     observe = "\n".join(
-        f"    {source}[{index % 4}] -> *value{index}" for index, source in enumerate(["linear"] * 4 + ["activated"] * 4)
+        f"    *value{index} = {source}[{index % 4}]" for index, source in enumerate(["linear"] * 4 + ["activated"] * 4)
     )
     def evaluate(entry, function, save=False):
         activation, writes, readback = "", "", ""
@@ -80,13 +80,13 @@ def caller():
             activation = ", retained:[4]float64" if save else ", _"
         if save:
             writes = "".join(f", *float64 #unit{index}" for index in range(4))
-            readback = "    cuda/_d2h(retained) -> values:[4]float64\n"
-            readback += "".join(f"    values[{index}] -> *unit{index}\n" for index in range(4))
+            readback = "    values:[4]float64 = cuda/_d2h(retained)\n"
+            readback += "".join(f"    *unit{index} = values[{index}]\n" for index in range(4))
         return f"""def {entry}({parameters}) -> (*float64 #result{writes}) {{
 {statements}
-    deepx/slots/{function}(weights/, tensor0) -> prediction:[1]float64{activation}
-    cuda/_d2h(prediction) -> host_result:[1]float64
-    host_result[0] -> *result
+    prediction:[1]float64{activation} = deepx/slots/{function}(weights/, tensor0)
+    host_result:[1]float64 = cuda/_d2h(prediction)
+    *result = host_result[0]
 {readback}}}
 """
 
@@ -96,18 +96,18 @@ def caller():
     saved = evaluate("evaluate_saved", "forward", save=True)
     return separate + partial + entire + saved + f"""def inspect_layers({parameters}) -> ({outputs}) {{
 {statements}
-    {mlp_group}/_linear2x4(tensor0, weights/hidden_weight, weights/hidden_bias) -> hidden:[4]float64
-    {mlp_group}/_relu4(hidden) -> activation:[4]float64
-    cuda/_d2h(hidden) -> linear:[4]float64
-    cuda/_d2h(activation) -> activated:[4]float64
+    hidden:[4]float64 = {mlp_group}/_linear2x4(tensor0, weights/hidden_weight, weights/hidden_bias)
+    activation:[4]float64 = {mlp_group}/_relu4(hidden)
+    linear:[4]float64 = cuda/_d2h(hidden)
+    activated:[4]float64 = cuda/_d2h(activation)
 {observe}
 }}
 def separate_handoff() -> () {{
-    tutorial/sample() -> sample/:tutorial/Sample/
-    cuda/_h2d(sample/input) -> input:[2]float64
-    deepx/model/mlp/upload(sample/weights/) -> weights/:deepx/model/mlp/Weights/
-    deepx/slots/separate(weights/, input) -> prediction:[1]float64
-    cuda/_d2h(prediction) -> result:[1]float64
+    sample/:tutorial/Sample/ = tutorial/sample()
+    input:[2]float64 = cuda/_h2d(sample/input)
+    weights/:deepx/model/mlp/Weights/ = deepx/model/mlp/upload(sample/weights/)
+    prediction:[1]float64 = deepx/slots/separate(weights/, input)
+    result:[1]float64 = cuda/_d2h(prediction)
     _println(result[0])
 }}
 """
@@ -246,22 +246,22 @@ def tilelang_program(width, fields, implementations):
     result = "*[1]float64 #output"
     source = f"""def deepx/slots/forward({parameters}) -> ({result}, optional *{hidden} #activation) {{
     if (isnullptr(activation)) {{
-        {mlp_group}/_{entire}({first}, {last}) -> *output
+        *output = {mlp_group}/_{entire}({first}, {last})
     }} else {{
-        {mlp_group}/_{training}({first}, {last}) -> *output, *activation
+        *output, *activation = {mlp_group}/_{training}({first}, {last})
     }}
 }}
 """
     if len(implementations) > 2:
         linear, rectify, projection, partial = (entry[0] for entry in implementations[:-2])
         source += f"""def deepx/slots/separate({parameters}) -> ({result}) {{
-    {mlp_group}/_{linear}({first}) -> hidden:{hidden}
-    {mlp_group}/_{rectify}(hidden) -> activation:{hidden}
-    {mlp_group}/_{projection}(activation, {last}) -> *output
+    hidden:{hidden} = {mlp_group}/_{linear}({first})
+    activation:{hidden} = {mlp_group}/_{rectify}(hidden)
+    *output = {mlp_group}/_{projection}(activation, {last})
 }}
 def deepx/slots/partial({parameters}) -> ({result}) {{
-    {mlp_group}/_{partial}({first}) -> activation:{hidden}
-    {mlp_group}/_{projection}(activation, {last}) -> *output
+    activation:{hidden} = {mlp_group}/_{partial}({first})
+    *output = {mlp_group}/_{projection}(activation, {last})
 }}
 """
     return source
@@ -1061,9 +1061,9 @@ class DecoderGeometry:
         roles = list(self.parameters)
         fields = "".join(f"        {name}:{self.types[name]}\n" for name in roles)
         if self.quantized and not reference.quantized:
-            upload = upload.replace("        cuda/_h2d((*source)/expansion)", "        cuda/_h2d((*source)/gate) -> (*weights)/gate\n        cuda/_h2d((*source)/expansion)")
+            upload = upload.replace("        (*weights)/expansion = cuda/_h2d((*source)/expansion)", "        (*weights)/gate = cuda/_h2d((*source)/gate)\n        (*weights)/expansion = cuda/_h2d((*source)/expansion)")
         if reference.tied and not self.tied:
-            upload = upload.replace("\n    }\n}", "\n        cuda/_h2d((*source)/classifier) -> (*weights)/classifier\n    }\n}")
+            upload = upload.replace("\n    }\n}", "\n        (*weights)/classifier = cuda/_h2d((*source)/classifier)\n    }\n}")
         loader = declaration + "    def Weights/ {\n" + fields + "    }\n" + upload
 
         attention, feed, transformer = [(deepx / name).read_text() for name in ("attention.kv", "feedforward.kv", "transformer.kv")]
@@ -1071,10 +1071,10 @@ class DecoderGeometry:
             feed = feed.replace("_silu_product((*weights)/expansion,", "_silu_product((*weights)/gate, (*weights)/expansion,")
         if self.partition_attention:
             attention = attention.replace("    def attention/ {", "    def attention/ {\n        partial:" + self.partial_scores)
-            direct = "deepx/_attend/_attention((*state)/attention/query, *cache, *layer, *position, *rows) -> (*state)/attention/context"
+            direct = "(*state)/attention/context = deepx/_attend/_attention((*state)/attention/query, *cache, *layer, *position, *rows)"
             attention = attention.replace(direct, f"""if (*rows == 1 && *position >= 1024) {{
-            deepx/_attend/_partition_attention((*state)/attention/query, *cache, *layer, *position) -> (*state)/attention/partial
-            deepx/_attend/_merge_attention((*state)/attention/partial, *position) -> (*state)/attention/context
+            (*state)/attention/partial = deepx/_attend/_partition_attention((*state)/attention/query, *cache, *layer, *position)
+            (*state)/attention/context = deepx/_attend/_merge_attention((*state)/attention/partial, *position)
         }} else {{
             {direct}
         }}""")
@@ -1086,20 +1086,20 @@ class DecoderGeometry:
         if self.lanes > 1:
             positions += f", *{self.page_table} #pages"
             routing = ", *pages"
-            source = source.replace("*position, *rows) -> *cache", "*position, *rows, *pages) -> *cache")
-            source = source.replace("*layer, *position, *rows) -> (*state)/attention", "*layer, *position, *rows, *pages) -> (*state)/attention")
+            source = source.replace("deepx/attend(*weights/, layer, *position, *rows)", "deepx/attend(*weights/, layer, *position, *rows, *pages)")
+            source = source.replace("*layer, *position, *rows)", "*layer, *position, *rows, *pages)")
         if self.draft:
             positions += ", *bool #collect"
             routing = ", *collect"
             loader = loader.replace("    def Weights/ {", "    def Weights/ {\n        draft/:deepx/model/dflash2/Weights/")
-            loader = loader.replace("\n    }\n}", "\n        deepx/model/dflash2/upload((*source)/draft/) -> (*weights)/draft/\n    }\n}")
+            loader = loader.replace("\n    }\n}", "\n        (*weights)/draft/ = deepx/model/dflash2/upload((*source)/draft/)\n    }\n}")
             source = source.replace("    def transformer/ {", "    def transformer/ {\n        features:[32,20480]float32\n        draft/:deepx/model/dflash2/Buffers/")
-            source = source.replace("            deepx/attend(", """            if (*collect && layer % 8 == 2) {
-                deepx/_transform/_capture((*state)/hidden, layer, *rows) -> (*state)/features
+            source = source.replace("            *cache, *state/ = deepx/attend(", """            if (*collect && layer % 8 == 2) {
+                (*state)/features = deepx/_transform/_capture((*state)/hidden, layer, *rows)
             }
-            deepx/attend(""")
+            *cache, *state/ = deepx/attend(""")
             source = source.replace("        if (!isnullptr(scores))", """        if (*collect) {
-            deepx/model/dflash2/update((*weights)/draft/, (*state)/features, *position, *rows) -> (*state)/draft/
+            (*state)/draft/ = deepx/model/dflash2/update((*weights)/draft/, (*state)/features, *position, *rows)
         }
         if (!isnullptr(scores))""")
         source = source.replace("*int64 #position, *int64 #rows", positions)
@@ -2990,25 +2990,25 @@ __device__ __forceinline__ void multiply({parameters.replace("long long rows, ",
 def attach_draft(program):
     return (
         program.replace("    def prefill(", """    def prepare() -> (*deepx/transformer/ #state) {
-        deepx/infer/_prepare/_initialize() -> (*state)/features, (*state)/draft/cache
+        (*state)/features, (*state)/draft/cache = deepx/infer/_prepare/_initialize()
     }
 
     def prefill(""")
         .replace("*int64 #begin, *bool #batch", "*int64 #begin, *bool #batch, *bool #collect")
-        .replace("*begin -> index:int64", "*begin -> index:int64\n        if (*collect) { deepx/infer/prepare() -> *state/ }")
-        .replace("*sequence, index, rows) -> *cache", "*sequence, index, rows, *collect) -> *cache")
+        .replace("index:int64 = *begin", "index:int64 = *begin\n        if (*collect) { *state/ = deepx/infer/prepare() }")
+        .replace("*sequence, index, rows)", "*sequence, index, rows, *collect)")
         .replace("*prompt, 0, *batch)", "*prompt, 0, *batch, false)")
         .replace("*int64 #lookup, *[]int64 #grammar", "*int64 #lookup, *int64 #draft_cost, *[]int64 #grammar")
-        .replace("*position -> previous:int64", "*position -> previous:int64\n            index -> begin:int64")
-        .replace("end:int64 = length", "end:int64 = length\n            deepx/model/dflash2/start(replay, *draft_cost, *limit) -> assist:bool, model_proposed:int64, model_accepted:int64")
+        .replace("previous:int64 = *position", "previous:int64 = *position\n            begin:int64 = index")
+        .replace("end:int64 = length", "end:int64 = length\n            assist:bool, model_proposed:int64, model_accepted:int64 = deepx/model/dflash2/start(replay, *draft_cost, *limit)")
         .replace("*prompt, index, *batch)", "*prompt, index, *batch, assist)")
-        .replace("                if ((replay && index + verification_rows <= end) || repeat > 0) {", """                deepx/model/dflash2/schedule(*limit, produced, *draft_cost, model_proposed, model_accepted, repeat) -> assist, draft:bool
+        .replace("                if ((replay && index + verification_rows <= end) || repeat > 0) {", """                assist, draft:bool = deepx/model/dflash2/schedule(*limit, produced, *draft_cost, model_proposed, model_accepted, repeat)
                 if (draft) {
-                    deepx/model/dflash2/propose((*weights)/draft/, (*weights)/embedding, (*weights)/classifier, token, index, begin) -> state/draft/, sequence, model_proposed
+                    state/draft/, sequence, model_proposed = deepx/model/dflash2/propose((*weights)/draft/, (*weights)/embedding, (*weights)/classifier, token, index, begin)
                 }
                 if ((replay && index + verification_rows <= end) || repeat > 0 || draft) {""")
-        .replace("sequence, index, verification_rows) -> *cache", "sequence, index, verification_rows, assist) -> *cache")
-        .replace("sequence, index, 1) -> *cache", "sequence, index, 1, assist) -> *cache")
+        .replace("sequence, index, verification_rows)", "sequence, index, verification_rows, assist)")
+        .replace("sequence, index, 1)", "sequence, index, 1, assist)")
         .replace("accepted = accepted + 1", "accepted = accepted + 1\n                        if (draft) { model_accepted = model_accepted + 1 }")
     )
 

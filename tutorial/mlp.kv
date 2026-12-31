@@ -6,11 +6,11 @@ lib tutorial/ {
     }
 
     def sample() -> (*tutorial/Sample/ #sample) {
-        ndarray/_fill(1.0, -2.0) -> (*sample)/input
-        ndarray/_fill(1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 2.0, -1.0) -> (*sample)/weights/hidden_weight
-        ndarray/_fill(0.0, 1.0, 0.0, -1.0) -> (*sample)/weights/hidden_bias
-        ndarray/_fill(1.0, -1.0, 2.0, 3.0) -> (*sample)/weights/output_weight
-        ndarray/_fill(0.5) -> (*sample)/weights/output_bias
-        1.5 -> (*sample)/target
+        (*sample)/input = ndarray/_fill(1.0, -2.0)
+        (*sample)/weights/hidden_weight = ndarray/_fill(1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 2.0, -1.0)
+        (*sample)/weights/hidden_bias = ndarray/_fill(0.0, 1.0, 0.0, -1.0)
+        (*sample)/weights/output_weight = ndarray/_fill(1.0, -1.0, 2.0, 3.0)
+        (*sample)/weights/output_bias = ndarray/_fill(0.5)
+        (*sample)/target = 1.5
     }
 }

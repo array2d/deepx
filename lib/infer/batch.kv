@@ -1,10 +1,10 @@
 lib deepx/infer/batch/ {
     def inspect_cache(*[4,24,2,512,2,64]float32 #cache) -> (*[4,24,2,512,2,64]float32 #snapshot) {
-        cuda/_d2h(*cache) -> *snapshot
+        *snapshot = cuda/_d2h(*cache)
     }
 
     def initialize() -> (*[4,24,2,512,2,64]float32 #cache) {
-        deepx/infer/batch/_initialize/_initialize() -> *cache
+        *cache = deepx/infer/batch/_initialize/_initialize()
     }
 
     def Schedule/ {
@@ -31,46 +31,46 @@ lib deepx/infer/batch/ {
     }
 
     def open_schedule() -> (*deepx/infer/batch/Schedule/ #schedule) {
-        deepx/infer/batch/_open_schedule/_empty() -> (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages
-        ndarray/_fill() -> (*schedule)/limits
-        0 -> (*schedule)/admissions
-        0 -> (*schedule)/mixed
-        0 -> (*schedule)/rounds
+        (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages = deepx/infer/batch/_open_schedule/_empty()
+        (*schedule)/limits = ndarray/_fill()
+        (*schedule)/admissions = 0
+        (*schedule)/mixed = 0
+        (*schedule)/rounds = 0
     }
 
     def admit(
         *[]int64 #input, *int64 #begin, *[4,3]int64 #admission, *[4]int64 #owners, *int64 #page
     ) -> (inplace *deepx/infer/batch/Schedule/ #schedule) {
-        cuda/_h2d(*admission) -> (*schedule)/requests
-        deepx/infer/batch/_admit/_prefix(*input, (*schedule)/requests, *begin, *page) -> (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages, (*schedule)/remaining
-        cuda/_d2h((*schedule)/remaining) -> (*schedule)/waiting
+        (*schedule)/requests = cuda/_h2d(*admission)
+        (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages, (*schedule)/remaining = deepx/infer/batch/_admit/_prefix(*input, (*schedule)/requests, *begin, *page)
+        (*schedule)/waiting = cuda/_d2h((*schedule)/remaining)
         lane_count:int64 = 4
         context_capacity:int64 = 512
         lane:int64 = 0
-        context_capacity -> common:int64
+        common:int64 = context_capacity
         pending:int64 = 0
         active:int64 = 0
         while (lane < lane_count) {
-            if ((*admission)[lane,0] > 0) { (*admission)[lane,1] -> (*schedule)/limits[lane] }
+            if ((*admission)[lane,0] > 0) { (*schedule)/limits[lane] = (*admission)[lane,1] }
             if ((*owners)[lane] >= 0) {
-                (*schedule)/waiting[lane] -> length:int64
-                if (length < common) { length -> common }
+                length:int64 = (*schedule)/waiting[lane]
+                if (length < common) { common = length }
                 pending = pending + length
                 active = active + 1
             }
             lane = lane + 1
         }
-        common -> (*schedule)/common
-        pending - common × active -> (*schedule)/pending
-        (*schedule)/admissions + 1 -> (*schedule)/admissions
+        (*schedule)/common = common
+        (*schedule)/pending = pending - common × active
+        (*schedule)/admissions = (*schedule)/admissions + 1
     }
 
     def feed(
         *[]int64 #prompt, *[4,3]int64 #admission, *[4]int64 #owners, *int64 #page, *deepx/infer/BatchSampling/ #source
     ) -> (inplace *deepx/infer/batch/Schedule/ #schedule, *deepx/infer/BatchSampling/ #sampling) {
-        cuda/_h2d(*prompt) -> input:[]int64
-        deepx/infer/upload_sampling(*source/) -> *sampling/
-        deepx/infer/batch/admit(input, 0, *admission, *owners, *page) -> *schedule/
+        input:[]int64 = cuda/_h2d(*prompt)
+        *sampling/ = deepx/infer/upload_sampling(*source/)
+        *schedule/ = deepx/infer/batch/admit(input, 0, *admission, *owners, *page)
     }
 
     def advance(
@@ -79,7 +79,7 @@ lib deepx/infer/batch/ {
         inplace *[4,24,2,512,2,64]float32 #cache, inplace *deepx/infer/batch/Schedule/ #schedule,
         inplace *[4]int64 #owners, inplace *[]int64 #output, inplace *[]int64 #counts, *int64 #finished
     ) {
-        ndarray/_numel(*counts) -> width:int64
+        width:int64 = ndarray/_numel(*counts)
         lane_count:int64 = 4
         vocabulary_size:int64 = 151936
         active:int64 = 0
@@ -88,72 +88,72 @@ lib deepx/infer/batch/ {
             if ((*owners)[lane] >= 0) { active = active + 1 }
             lane = lane + 1
         }
-        (*schedule)/common -> common:int64
-        *budget -> available:int64
+        common:int64 = (*schedule)/common
+        available:int64 = *budget
         while (common > 0 && available > 0) {
             stride:int64 = 32 ÷ active
             if (stride > common) { stride = common }
             prefill_rows:int64 = stride × active
-            deepx/infer/batch/_advance/_schedule(stride) -> (*schedule)/progress, (*schedule)/positions
-            deepx/model/forward(*weights/, (*schedule)/sequence, (*schedule)/positions, prefill_rows, (*schedule)/pages) -> *cache, (*schedule)/activations/, _
+            (*schedule)/progress, (*schedule)/positions = deepx/infer/batch/_advance/_schedule(stride)
+            *cache, (*schedule)/activations/, _ = deepx/model/forward(*weights/, (*schedule)/sequence, (*schedule)/positions, prefill_rows, (*schedule)/pages)
             common = common - stride
             available = available - 1
         }
-        common -> (*schedule)/common
+        (*schedule)/common = common
         completed:int64 = 0
-        (*schedule)/pending -> pending:int64
-        (*schedule)/rounds -> rounds:int64
+        pending:int64 = (*schedule)/pending
+        rounds:int64 = (*schedule)/rounds
         iteration:int64 = 0
         while (iteration < available && completed < active) {
-            lane_count -> rows:int64
+            rows:int64 = lane_count
             if (iteration == 0 || pending > 0) {
-                deepx/infer/batch/_advance/_schedule(0) -> (*schedule)/progress, (*schedule)/positions
+                (*schedule)/progress, (*schedule)/positions = deepx/infer/batch/_advance/_schedule(0)
                 if (pending > 0) {
-                    (*schedule)/mixed + 1 -> (*schedule)/mixed
+                    (*schedule)/mixed = (*schedule)/mixed + 1
                     rows = rows + pending
                     if (rows > 32) { rows = 32 }
                     pending = pending - (rows - lane_count)
                 }
             }
-            deepx/model/forward(*weights/, (*schedule)/sequence, (*schedule)/positions, rows, (*schedule)/pages) -> *cache, (*schedule)/activations/, (*schedule)/scores
+            *cache, (*schedule)/activations/, (*schedule)/scores = deepx/model/forward(*weights/, (*schedule)/sequence, (*schedule)/positions, rows, (*schedule)/pages)
             if ((*sampling)/penalize) {
-                deepx/infer/batch/_advance/_penalize((*sampling)/parameters, (*schedule)/progress, (*schedule)/positions, (*schedule)/sequence) -> (*schedule)/scores
+                (*schedule)/scores = deepx/infer/batch/_advance/_penalize((*sampling)/parameters, (*schedule)/progress, (*schedule)/positions, (*schedule)/sequence)
             }
             if ((*sampling)/constrained) {
-                deepx/infer/batch/_advance/_constrain((*sampling)/grammar, (*sampling)/indices, (*schedule)/progress) -> (*schedule)/scores
+                (*schedule)/scores = deepx/infer/batch/_advance/_constrain((*sampling)/grammar, (*sampling)/indices, (*schedule)/progress)
             }
             if ((*sampling)/sample) {
-                        deepx/infer/batch/_advance/_rank((*schedule)/scores) -> (*schedule)/ranked
+                        (*schedule)/ranked = deepx/infer/batch/_advance/_rank((*schedule)/scores)
                         merge_width:int64 = 1024
                         while (merge_width < vocabulary_size) {
-                            deepx/infer/batch/_advance/_merge((*schedule)/ranked, merge_width, (*sampling)/maximum) -> (*schedule)/merged
+                            (*schedule)/merged = deepx/infer/batch/_advance/_merge((*schedule)/ranked, merge_width, (*sampling)/maximum)
                             merge_width = merge_width + merge_width
-                            deepx/infer/batch/_advance/_merge((*schedule)/merged, merge_width, (*sampling)/maximum) -> (*schedule)/ranked
+                            (*schedule)/ranked = deepx/infer/batch/_advance/_merge((*schedule)/merged, merge_width, (*sampling)/maximum)
                             merge_width = merge_width + merge_width
                         }
-                        deepx/infer/batch/_advance/_probabilities((*schedule)/scores, (*schedule)/ranked, (*sampling)/indices, (*sampling)/parameters, (*schedule)/progress) -> (*schedule)/cumulative
-                        deepx/infer/batch/_advance/_sample((*schedule)/ranked, (*schedule)/cumulative, (*sampling)/indices, (*sampling)/parameters, (*sampling)/draws) -> (*schedule)/sequence, (*schedule)/selected, (*schedule)/positions, (*schedule)/progress
+                        (*schedule)/cumulative = deepx/infer/batch/_advance/_probabilities((*schedule)/scores, (*schedule)/ranked, (*sampling)/indices, (*sampling)/parameters, (*schedule)/progress)
+                        (*schedule)/sequence, (*schedule)/selected, (*schedule)/positions, (*schedule)/progress = deepx/infer/batch/_advance/_sample((*schedule)/ranked, (*schedule)/cumulative, (*sampling)/indices, (*sampling)/parameters, (*sampling)/draws)
             } else {
-                deepx/infer/batch/_advance/_greedy((*schedule)/scores) -> (*schedule)/sequence, (*schedule)/selected, (*schedule)/positions, (*schedule)/progress
+                (*schedule)/sequence, (*schedule)/selected, (*schedule)/positions, (*schedule)/progress = deepx/infer/batch/_advance/_greedy((*schedule)/scores)
             }
             if ((*sampling)/constrained) {
-                deepx/infer/batch/_advance/_transition((*sampling)/grammar, (*sampling)/indices, (*schedule)/selected) -> (*schedule)/progress
+                (*schedule)/progress = deepx/infer/batch/_advance/_transition((*sampling)/grammar, (*sampling)/indices, (*schedule)/selected)
             }
-            cuda/_d2h((*schedule)/selected) -> host:[4]int64
-            if (rounds == 0) { time/_now() -> (*schedule)/first }
+            host:[4]int64 = cuda/_d2h((*schedule)/selected)
+            if (rounds == 0) { (*schedule)/first = time/_now() }
             rounds = rounds + 1
             iteration = iteration + 1
             lane = 0
             while (lane < lane_count) {
-                host[lane] -> token:int64
+                token:int64 = host[lane]
                 if (token >= 0) {
-                    (*owners)[lane] -> request:int64
-                    (*counts)[request] -> produced:int64
-                    token -> (*output)[produced × width + request]
-                    produced + 1 -> (*counts)[request]
+                    request:int64 = (*owners)[lane]
+                    produced:int64 = (*counts)[request]
+                    (*output)[produced × width + request] = token
+                    (*counts)[request] = produced + 1
                     if (*stream) { _println(request, token) }
                     if (produced + 1 == (*schedule)/limits[lane] || token == 151645 || token == 151643) {
-                        -1 -> (*owners)[lane]
+                        (*owners)[lane] = -1
                         completed = completed + 1
                     }
                 }
@@ -161,9 +161,9 @@ lib deepx/infer/batch/ {
             }
             if (*refill && completed > 0) { break }
         }
-        pending -> (*schedule)/pending
-        rounds -> (*schedule)/rounds
-        completed -> *finished
+        (*schedule)/pending = pending
+        (*schedule)/rounds = rounds
+        *finished = completed
     }
 
     def generate(
@@ -171,22 +171,22 @@ lib deepx/infer/batch/ {
     ) -> (
         inplace *[4,24,2,512,2,64]float32 #cache, inplace *[]int64 #output, inplace *[]int64 #counts
     ) {
-        time/_now() -> started:int64
+        started:int64 = time/_now()
         context_capacity:int64 = 512
         vocabulary_size:int64 = 151936
         lane_count:int64 = 4
-        ndarray/_numel(*prompt) -> total:int64
-        ndarray/_numel(*requests) -> slots:int64
-        ndarray/_numel(*counts) -> count:int64
-        ndarray/_numel(*output) -> capacity:int64
+        total:int64 = ndarray/_numel(*prompt)
+        slots:int64 = ndarray/_numel(*requests)
+        count:int64 = ndarray/_numel(*counts)
+        capacity:int64 = ndarray/_numel(*output)
         valid:bool = count > 0 && slots == count + count
         requests_total:int64 = 0
         index:int64 = 0
         length:int64 = 0
         limit:int64 = 0
         while (valid && index < count) {
-            (*requests)[index + index] -> length
-            (*requests)[index + index + 1] -> limit
+            length = (*requests)[index + index]
+            limit = (*requests)[index + index + 1]
             valid = length > 0 && length <= context_capacity && limit > 0 && limit <= context_capacity + 1 - length
             valid = valid && limit <= capacity ÷ count
             requests_total = requests_total + length
@@ -195,16 +195,16 @@ lib deepx/infer/batch/ {
         valid = valid && requests_total == total
         index = 0
         while (valid && index < total) {
-            (*prompt)[index] -> item:int64
+            item:int64 = (*prompt)[index]
             valid = item >= 0 && item < vocabulary_size
             index = index + 1
         }
         if (valid) {
-            cuda/_h2d(*prompt) -> input:[]int64
-            deepx/infer/batch/open_schedule() -> schedule/:deepx/infer/batch/Schedule/
-            deepx/infer/upload_sampling(*policies/) -> sampling/:deepx/infer/BatchSampling/
-            ndarray/_fill(-1) -> owners:[4]int64
-            ndarray/_fill() -> admission:[4,3]int64
+            input:[]int64 = cuda/_h2d(*prompt)
+            schedule/:deepx/infer/batch/Schedule/ = deepx/infer/batch/open_schedule()
+            sampling/:deepx/infer/BatchSampling/ = deepx/infer/upload_sampling(*policies/)
+            owners:[4]int64 = ndarray/_fill(-1)
+            admission:[4,3]int64 = ndarray/_fill()
             next:int64 = 0
             begin:int64 = 0
             finished_requests:int64 = 0
@@ -215,34 +215,34 @@ lib deepx/infer/batch/ {
                     length = 0
                     limit = 0
                     if (owners[lane] < 0 && next < count) {
-                        next -> owners[lane]
-                        0 -> (*counts)[next]
-                        (*requests)[next + next] -> length
-                        (*requests)[next + next + 1] -> limit
+                        owners[lane] = next
+                        (*counts)[next] = 0
+                        length = (*requests)[next + next]
+                        limit = (*requests)[next + next + 1]
                         incoming = incoming + length
                         next = next + 1
                     }
-                    length -> admission[lane,0]
-                    limit -> admission[lane,1]
-                    owners[lane] -> admission[lane,2]
+                    admission[lane,0] = length
+                    admission[lane,1] = limit
+                    admission[lane,2] = owners[lane]
                     lane = lane + 1
                 }
                 if (incoming > 0) {
-                    deepx/infer/batch/admit(input, begin, admission, owners, 0) -> schedule/
+                    schedule/ = deepx/infer/batch/admit(input, begin, admission, owners, 0)
                     begin = begin + incoming
                 }
-                schedule/admissions -> admissions:int64
-                deepx/infer/batch/advance(*weights/, sampling/, context_capacity, false, next < count) -> *cache, schedule/, owners, *output, *counts, done:int64
+                admissions:int64 = schedule/admissions
+                *cache, schedule/, owners, *output, *counts, done:int64 = deepx/infer/batch/advance(*weights/, sampling/, context_capacity, false, next < count)
                 finished_requests = finished_requests + done
             }
-            schedule/first -> first:int64
-            schedule/rounds -> rounds:int64
-            schedule/mixed -> mixed:int64
-            time/_now() -> finished:int64
+            first:int64 = schedule/first
+            rounds:int64 = schedule/rounds
+            mixed:int64 = schedule/mixed
+            finished:int64 = time/_now()
         } else {
             index = 0
             while (index < count) {
-                -1 -> (*counts)[index]
+                (*counts)[index] = -1
                 index = index + 1
             }
         }

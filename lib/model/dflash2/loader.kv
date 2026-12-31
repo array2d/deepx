@@ -1,6 +1,6 @@
 lib deepx/model/dflash2/ {
     def locate(*[]char/utf8 #path) -> (*map #tensors) {
-        safetensors/_tensor(*path) -> *tensors/
+        *tensors/ = safetensors/_tensor(*path)
     }
 
     def Weights/ {
@@ -18,16 +18,16 @@ lib deepx/model/dflash2/ {
     }
 
     def upload(*deepx/model/dflash2/Weights/ #source) -> (*deepx/model/dflash2/Weights/ #weights) {
-        cuda/_h2d((*source)/fusion) -> (*weights)/fusion
-        cuda/_h2d((*source)/scales) -> (*weights)/scales
-        cuda/_h2d((*source)/projection) -> (*weights)/projection
-        cuda/_h2d((*source)/headscales) -> (*weights)/headscales
-        cuda/_h2d((*source)/attention) -> (*weights)/attention
-        cuda/_h2d((*source)/expansion) -> (*weights)/expansion
-        cuda/_h2d((*source)/contraction) -> (*weights)/contraction
-        cuda/_h2d((*source)/coefficients) -> (*weights)/coefficients
-        cuda/_h2d((*source)/shifts) -> (*weights)/shifts
-        cuda/_h2d((*source)/selection) -> (*weights)/selection
-        cuda/_h2d((*source)/transitions) -> (*weights)/transitions
+        (*weights)/fusion = cuda/_h2d((*source)/fusion)
+        (*weights)/scales = cuda/_h2d((*source)/scales)
+        (*weights)/projection = cuda/_h2d((*source)/projection)
+        (*weights)/headscales = cuda/_h2d((*source)/headscales)
+        (*weights)/attention = cuda/_h2d((*source)/attention)
+        (*weights)/expansion = cuda/_h2d((*source)/expansion)
+        (*weights)/contraction = cuda/_h2d((*source)/contraction)
+        (*weights)/coefficients = cuda/_h2d((*source)/coefficients)
+        (*weights)/shifts = cuda/_h2d((*source)/shifts)
+        (*weights)/selection = cuda/_h2d((*source)/selection)
+        (*weights)/transitions = cuda/_h2d((*source)/transitions)
     }
 }
