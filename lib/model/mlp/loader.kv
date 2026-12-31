@@ -14,7 +14,7 @@ lib deepx/model/mlp/ {
         dtype:[]char/utf32 = string/_encode((*tensor)/dtype)
         order:int64 = string/_cmp(dtype, "F64")
         rank:int64 = ndarray/_numel((*tensor)/shape)
-        if (order != 0 || rank < 1 || rank > 2) { return }
+        _assert(order == 0 && rank >= 1 && rank <= 2)
         bytes:[]uint8 = networld/fs/_read(*path, (*tensor)/offset, (*tensor)/length)
         flat:[+]float64 = ndarray/_reinterpret(bytes)
         if (rank == 2) {

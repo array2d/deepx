@@ -4,8 +4,8 @@ lib deepx/ {
         rows:int64 = ndarray/_numel(*bias)
         dimensions:[]int64 = ndarray/_shape(*weight)
         rank:int64 = ndarray/_numel(dimensions)
-        if (rank != 2) { return }
-        if (dimensions[0] != rows || dimensions[1] != columns) { return }
+        _assert(rank == 2)
+        _assert(dimensions[0] == rows && dimensions[1] == columns)
         *output = ndarray/_copy(*bias)
         row:int64 = 0
         while (row < rows) {
@@ -20,7 +20,7 @@ lib deepx/ {
         }
     }
 
-    def relu() -> (inplace *[]float64 #values) {
+    def relu() -> (*[]float64 #values) {
         count:int64 = ndarray/_numel(*values)
         index:int64 = 0
         while (index < count) {
@@ -36,8 +36,8 @@ lib deepx/ {
         rows:int64 = ndarray/_numel(*upstream)
         dimensions:[]int64 = ndarray/_shape(*weight)
         rank:int64 = ndarray/_numel(dimensions)
-        if (rank != 2) { return }
-        if (dimensions[0] != rows || dimensions[1] != columns) { return }
+        _assert(rank == 2)
+        _assert(dimensions[0] == rows && dimensions[1] == columns)
         *input_gradient = ndarray/_copy(*input)
         *weight_gradient = ndarray/_copy(*weight)
         *bias_gradient = ndarray/_copy(*upstream)
@@ -58,7 +58,7 @@ lib deepx/ {
     def relu_backward(*[]float64 #activation, *[]float64 #upstream) -> (*[]float64 #gradient) {
         count:int64 = ndarray/_numel(*activation)
         length:int64 = ndarray/_numel(*upstream)
-        if (count != length) { return }
+        _assert(count == length)
         *gradient = ndarray/_copy(*upstream)
         index:int64 = 0
         while (index < count) {
@@ -70,7 +70,7 @@ lib deepx/ {
     def zeros_like(*[+]float64 #source) -> (*[+]float64 #zeros) {
         shape:[]int64 = ndarray/_shape(*source)
         rank:int64 = ndarray/_numel(shape)
-        if (rank < 1 || rank > 2) { return }
+        _assert(rank >= 1 && rank <= 2)
         *zeros = ndarray/_copy(*source)
         row:int64 = 0
         while (row < shape[0]) {
@@ -92,10 +92,10 @@ lib deepx/ {
         other:[]int64 = ndarray/_shape(*contribution)
         rank:int64 = ndarray/_numel(shape)
         axes:int64 = ndarray/_numel(other)
-        if (rank != axes || rank < 1 || rank > 2) { return }
+        _assert(rank == axes && rank >= 1 && rank <= 2)
         axis:int64 = 0
         while (axis < rank) {
-            if (shape[axis] != other[axis]) { return }
+            _assert(shape[axis] == other[axis])
             axis = axis + 1
         }
         *gradient = ndarray/_copy(*previous)

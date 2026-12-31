@@ -20,16 +20,18 @@ make -C ../kvlang runtimec3 KVSPACE_SRC="$PWD/../kvspace" KVLANG_RWKERNEL_DIRECT
 
 前三课只用 CPU。先登记读写码和普通函数，再运行 `tutorial/differentiate` 生成反向函数。kvlanglayout 会检查调用目标，所以第三课要在生成成功后登记。三个数值示例各自从初始样本开始。
 
+加载权重、前向和反向计算都用 `def _assert(R bool #condition) -> ()` 检查前置条件。遇到 `[assertion-failed]` 时，按报错的函数和指令位置核对张量的类型、维数和各轴长度。自动求导要求前向函数的主输出为 `W`，每条正常返回路径都要写入。
+
 ```bash
 directory=$(mktemp -d)
 space="shm://$directory/library"
 tools=../kvlang/bin
 kernels=../kvlang/rwkernel
 "$tools/rwkernellayout" "$space" clang \
-  "$kernels"/{_copy,_println,ndarray/{_at,_set,_fill,_copy,_numel,_shape,_reinterpret,_reshape},networld/fs/_read}.c \
+  "$kernels"/{_assert,_copy,stdio/{_write,_writeerror},ndarray/{_at,_set,_fill,_copy,_numel,_shape,_reinterpret,_reshape},networld/fs/_read}.c \
   "$kernels"/{string/{_encode,_cmp,_len,_formatint,_find,_concat,_slice},struct/_new,map/_new,kvspace/{_listlen,_listat},kvlang/{_resolvekey,_function,_layout}}.c \
   lib/safetensors/_tensor.c
-for source in lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer,differentiate}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward}.kv
+for source in ../kvlang/stdlib/print.kv lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer,differentiate}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward}.kv
 do
   "$tools/kvlanglayout" "$source" "$space" >/dev/null
 done
@@ -57,11 +59,15 @@ prediction:[1]float64, _ = deepx/model/mlp/forward(sample/weights/, sample/input
 [第二课](02-backward.kv)把函数名传给[求导函数](../lib/train/differentiate.kv)。名字使用完整调用路径，省去 `/lib/`。
 
 ```kv
-model:[]char/utf32 = deepx/train/differentiate("deepx/model/mlp/forward")
-objective:[]char/utf32 = deepx/train/differentiate("deepx/train/half_squared_error")
+def differentiate() -> (/lib/) {
+    (/lib/, model:[]char/utf32) = deepx/train/differentiate("deepx/model/mlp/forward")
+    (/lib/, objective:[]char/utf32) = deepx/train/differentiate("deepx/train/half_squared_error")
+    println(model)
+    println(objective)
+}
 ```
 
-`kvlang/_function` 读取参数、带类型的指令和源码位置。DeepX 按写入顺序区分同名值，逆序累加每次使用产生的梯度，再用 `kvlang/_layout` 登记两个普通函数。此时还没有输入样本。成功时返回下列调用名，修改前向或损失定义后需要重新求导。
+`kvlang/_function` 读取参数、带类型的指令和源码位置。DeepX 按写入顺序区分同名值，逆序累加每次使用产生的梯度，再用 `kvlang/_layout` 登记两个普通函数。`kvlang run` 绑定入口的 `/lib/`，每一层调用都显式传入同一个写参。此时还没有输入样本。成功时返回下列调用名，修改前向或损失定义后需要重新求导。
 
 ```text
 derivative/deepx/model/mlp/forward
@@ -97,7 +103,7 @@ derivative/deepx/train/half_squared_error
 
 ## 03 更新权重
 
-[第三课](03-train.kv)连续使用同一个样本。每步先用同一份权重完成前向和反向，再执行[梯度下降](../lib/train/optimizer.kv)。定义中的 `inplace` 允许读写原键，调用时 `sample/weights/` 只出现一次。
+[第三课](03-train.kv)连续使用同一个样本。每步先用同一份权重完成前向和反向，再执行[梯度下降](../lib/train/optimizer.kv)。布局器从训练步骤推导原键的读写契约。调用时 `sample/weights/` 只占一个写参数位。
 
 ```kv
 sample/weights/, loss:float64 = tutorial/step(sample/input, sample/target, 0.005)

@@ -9,6 +9,6 @@ lib tutorial/ {
     def cuda_forward() -> () {
         sample/:tutorial/Sample/ = tutorial/sample()
         result:[1]float64 = tutorial/cuda_predict(sample/weights/, sample/input)
-        _println(result[0])
+        println(result[0])
     }
 }

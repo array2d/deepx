@@ -42,12 +42,16 @@ def prepare(store):
         invalid.write_bytes(tensor.read_bytes().replace(b"\n", b" on gpu/nvidia\n", 1))
         rejected = subprocess.run([tools / "rwkernellayout", store, "clang", invalid], capture_output=True)
         assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"unsupported c" in rejected.stderr, rejected
-    kernels = ("_copy", "_println", "ndarray/_at", "ndarray/_set", "ndarray/_fill",
+    kernels = ("_assert", "_copy", "stdio/_write", "stdio/_writeerror", "ndarray/_at", "ndarray/_set", "ndarray/_fill",
                "ndarray/_copy", "ndarray/_numel", "ndarray/_shape", "ndarray/_reinterpret", "ndarray/_reshape",
                "networld/fs/_read", "string/_encode", "string/_cmp", "struct/_new")
     subprocess.run([tools / "rwkernellayout", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
-                    tensor], check=True)
+                    tensor, project / "lib/gguf/_tensor.c", project / "lib/quantization/_q8_0.c"], check=True)
+    subprocess.run([command, kvlang / "stdlib/print.kv", store], check=True, stdout=subprocess.DEVNULL)
     with connection(store) as handle:
+        check_operator_parameters(handle, "gguf/_tensor", ["[]char/utf8|[]char/utf32"], ["map", "map"])
+        check_operator_parameters(handle, "quantization/_q8_0", ["[+]float32|[+]uint16"], ["[+]uint8"])
+        check_operator_parameters(handle, "safetensors/_tensor", ["[]char/utf8|[]char/utf32"], ["map"])
         definition = test.Definition(handle, "safetensors/_tensor")
         assert definition.read(b".implementation/cpu/c/target") == b"host"
         assert definition.read(b".src/cpu/c/tensor.c") == tensor.read_bytes()
@@ -121,11 +125,13 @@ def check_loader(store, data):
         assert data.get("loaded/" + field) == data.get("sample/weights/" + field)
     run(store, model + "/forward", ("loaded/", "sample/input"), ("prediction", "activation"))
     assert struct.unpack("<d", data.get("prediction")) == (10.5,)
-    for settings in (dict(shape=(2, 4)), dict(element="I64")):
+    for settings in (dict(shape=(2, 4)), dict(shape=(4, 2, 1)), dict(element="I64")):
         try:
             load_sample(store, data, **settings)
         except RuntimeError as error:
             assert model + "/read_tensor" in str(error), error
+            if "element" in settings or len(settings["shape"]) > 2:
+                assert "[assertion-failed]" in str(error), error
         else:
             raise AssertionError(settings)
     print("PASS Safetensors weights, transposed shape and wrong element type rejected", flush=True)
@@ -170,8 +176,8 @@ def compare_pytorch(data, step):
 
 
 def check_transform(store):
-    source = """def install(*[]char/utf32 #source) -> (*[]char/utf32 #result) {
-    *result = kvlang/_layout(*source)
+    source = """def install(*[]char/utf32 #source) -> (/lib/, *[]char/utf32 #result) {
+    (/lib/, *result) = kvlang/_layout(*source)
 }
 def inspect(*[]char/utf32 #name) -> (*map #result) {
     *result/ = kvlang/_function(*name)
@@ -215,8 +221,11 @@ def nested(*tutorial/Sample/ #sample) -> (*float64 #value) {
 def lookup(*[]float64 #vector, *[+]float64 #matrix, *int64 #position, *[]float64 #unused) -> (*float64 #value) {
     *value = (*vector)[*position] × (*matrix)[1,*position] + (*vector)[1]
 }
+def conditional(*float64 #x) -> (*float64 #output) {
+    if (*x > 0.0) { *output = *x }
+}
 def effect(*float64 #x) -> (*float64 #output) {
-    _println(*x)
+    println(*x)
     *output = *x
 }"""
     with connection(store) as handle:
@@ -235,7 +244,8 @@ def effect(*float64 #x) -> (*float64 #output) {
         functions = ("polynomial", "overwrite", "ratio", "broadcast", "gather", "matrix", "shared", "reuse", "nested", "lookup")
         for name in functions:
             assert transform(differentiate, name) == "derivative/" + name, name
-        assert transform(differentiate, "effect") == "error: effect:2:5 .text/[1,0] no derivative for _println"
+        assert transform(differentiate, "effect") == "error: effect:2:5 .text/[1,0] no derivative for println"
+        assert transform(differentiate, "conditional") == "error: conditional .param/[0,1] expected a mandatory W float64 scalar or array"
         for name in ("missing", "kvlang/_layout"):
             assert transform(differentiate, name).startswith("error: expected rwfunc"), name
         data.put("name", (model + "/forward").encode("utf-32le"), "[]char/utf32")
@@ -252,7 +262,7 @@ def effect(*float64 #x) -> (*float64 #output) {
         assert calls.count("deepx/linear_backward") == 2 and "ndarray/_copy" not in calls, calls
         definition = inference.Definition(handle, test.space, "/lib/effect/")
         body = definition.get(".src")
-        definition.put(".src", body.replace(b"_println(*x)", b"sum:float64 = *x + *x"))
+        definition.put(".src", body.replace(b"println(*x)", b"sum:float64 = *x + *x"))
         assert ".src does not match .param or .text" in transform(differentiate, "effect")
         definition.put(".src", body)
     print(f"PASS generated {len(functions)} backward functions before any sample, rejecting effects and inconsistent definitions", flush=True)
@@ -425,6 +435,7 @@ def check_plan(store):
         (rectify, 1, dict(kind="[5]float64"), "shape"),
         (save, 1, dict(kind="[1]float64"), "shape"),
         (rectify, 0, dict(name="unknown/_operation"), "unsupported"),
+        (rows[0], 1, dict(bits=4 | 128), "parameters"),
         (rows[0], 2, dict(bits=4), "parameters"),
     ):
         original = operation[column]
@@ -458,25 +469,30 @@ def check_plan(store):
 
 
 def check_shapes(store, data):
+    def reject(name, reads, writes):
+        try:
+            run(store, "deepx/" + name, reads, writes)
+        except RuntimeError as error:
+            assert "deepx/" + name in str(error) and "[assertion-failed]" in str(error), error
+        else:
+            raise AssertionError((name, reads))
+
     keys = ("sample/input", "matrix", "sample/weights/hidden_bias")
     data.put("matrix", data.get("sample/weights/hidden_weight"), "[4,2]float64")
     run(store, "deepx/linear", keys, ("layer",))
-    for shape in ((2, 4), (8,), (4, 2, 1), (8, 2)):
+    previous = data.get("layer")
+    for shape in ((2, 4), (8,), (4, 2, 1), (8, 2), (4, 3)):
         data.put("matrix", bytes(8 * prod(shape)), inference.array_type(shape))
-        try:
-            run(store, "deepx/linear", keys, ("layer",))
-        except RuntimeError as error:
-            assert "deepx/linear" in str(error) and "[missing-write]" in str(error), error
-        else:
-            raise AssertionError(shape)
+        reject("linear", keys, ("layer",))
+        assert data.get("layer") == previous
+        reject("linear_backward", keys, ("input_gradient", "weight_gradient", "bias_gradient"))
+        if len(shape) == 3:
+            reject("zeros_like", ("matrix",), ("layer",))
+    reject("relu_backward", ("sample/input", "sample/weights/hidden_bias"), ("layer",))
     for field in ("hidden_bias", "output_weight"):
-        try:
-            run(store, "deepx/accumulate", ("sample/weights/hidden_weight", "sample/weights/" + field), ("bad_sum",))
-        except RuntimeError as error:
-            assert "deepx/accumulate" in str(error) and "[missing-write]" in str(error), error
-        else:
-            raise AssertionError(field)
-    print("PASS linear and gradient accumulation reject incompatible tensor shapes", flush=True)
+        reject("accumulate", ("sample/weights/hidden_weight", "sample/weights/" + field), ("bad_sum",))
+    assert data.get("layer") == previous
+    print("PASS incompatible shapes rejected before forward, backward and accumulation writes", flush=True)
 
 
 def check_lessons(store, pytorch):
@@ -566,6 +582,9 @@ def verify_width(store, width, gpu):
     plan = inference.plan_forward(store.encode(), interface, False)
     assert len(plan.implementations) == 2 and plan.implementations[-1][3] == ((1,), (width,))
     with connection(store) as handle:
+        for name, _, inputs, outputs, _ in plan.implementations:
+            check_operator_parameters(handle, f"{model}/_forward/_{name}", list(map(inference.array_type, inputs)),
+                                      list(map(inference.array_type, outputs)))
         definition = test.Definition(handle, model + "/forward")
         source = definition.read(b".src")
         test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
@@ -626,7 +645,7 @@ def check_widths(gpu):
     for width in (1, 3, 7, 16):
         with tempfile.TemporaryDirectory() as directory:
             store = f"shm://{directory}/library"
-            kernels = ("_copy", "struct/_new", "ndarray/_at", "ndarray/_set", "ndarray/_numel", "ndarray/_shape",
+            kernels = ("_assert", "_copy", "struct/_new", "ndarray/_at", "ndarray/_set", "ndarray/_numel", "ndarray/_shape",
                        "ndarray/_copy", "ndarray/_fill", "string/_encode", "string/_cmp", "cuda/_h2d", "cuda/_d2h")
             subprocess.run([tools / "rwkernellayout", store, "clang",
                             *(kvlang / "rwkernel" / (name + ".c") for name in kernels)], check=True)
@@ -668,13 +687,14 @@ def check_mixed_training(store, data):
 
 def check_operator_parameters(handle, name, reads, writes):
     definition = test.Definition(handle, name)
-    inplace = 2
+    effects = {"r": 0, "R": 8, "w": 128, "W": 0, "rw": 130, "rW": 2, "Rw": 138, "RW": 10}
     for direction, types in ((-1, reads), (1, writes)):
         for index, declaration in enumerate(types, 1):
             column = direction * index
             slot = definition.read(f".param/@[2]int32:0,{column}".encode())
-            flags = inplace if declaration.startswith("inplace ") else 0
-            assert slot[0] == flags and slot[1 : slot.index(0, 1)].decode() == declaration.removeprefix("inplace "), (
+            marker, _, kind = declaration.rpartition(" ")
+            flags = effects[marker or ("R" if direction < 0 else "W")]
+            assert slot[0] == flags and slot[1 : slot.index(0, 1)].decode() == kind, (
                 name, column, declaration, slot
             )
         end = f".param/@[2]int32:0,{direction * (len(types) + 1)}".encode()

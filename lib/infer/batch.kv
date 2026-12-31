@@ -40,7 +40,7 @@ lib deepx/infer/batch/ {
 
     def admit(
         *[]int64 #input, *int64 #begin, *[4,3]int64 #admission, *[4]int64 #owners, *int64 #page
-    ) -> (inplace *deepx/infer/batch/Schedule/ #schedule) {
+    ) -> (*deepx/infer/batch/Schedule/ #schedule) {
         (*schedule)/requests = cuda/_h2d(*admission)
         (*schedule)/sequence, (*schedule)/progress, (*schedule)/pages, (*schedule)/remaining = deepx/infer/batch/_admit/_prefix(*input, (*schedule)/requests, *begin, *page)
         (*schedule)/waiting = cuda/_d2h((*schedule)/remaining)
@@ -67,7 +67,7 @@ lib deepx/infer/batch/ {
 
     def feed(
         *[]int64 #prompt, *[4,3]int64 #admission, *[4]int64 #owners, *int64 #page, *deepx/infer/BatchSampling/ #source
-    ) -> (inplace *deepx/infer/batch/Schedule/ #schedule, *deepx/infer/BatchSampling/ #sampling) {
+    ) -> (*deepx/infer/batch/Schedule/ #schedule, *deepx/infer/BatchSampling/ #sampling) {
         input:[]int64 = cuda/_h2d(*prompt)
         *sampling/ = deepx/infer/upload_sampling(*source/)
         *schedule/ = deepx/infer/batch/admit(input, 0, *admission, *owners, *page)
@@ -76,8 +76,8 @@ lib deepx/infer/batch/ {
     def advance(
         *deepx/model/Weights/ #weights, *deepx/infer/BatchSampling/ #sampling, *int64 #budget, *bool #stream, *bool #refill
     ) -> (
-        inplace *[4,24,2,512,2,64]float32 #cache, inplace *deepx/infer/batch/Schedule/ #schedule,
-        inplace *[4]int64 #owners, inplace *[]int64 #output, inplace *[]int64 #counts, *int64 #finished
+        *[4,24,2,512,2,64]float32 #cache, *deepx/infer/batch/Schedule/ #schedule,
+        *[4]int64 #owners, *[]int64 #output, *[]int64 #counts, *int64 #finished
     ) {
         width:int64 = ndarray/_numel(*counts)
         lane_count:int64 = 4
@@ -151,7 +151,7 @@ lib deepx/infer/batch/ {
                     produced:int64 = (*counts)[request]
                     (*output)[produced × width + request] = token
                     (*counts)[request] = produced + 1
-                    if (*stream) { _println(request, token) }
+                    if (*stream) { println(request, token) }
                     if (produced + 1 == (*schedule)/limits[lane] || token == 151645 || token == 151643) {
                         (*owners)[lane] = -1
                         completed = completed + 1
@@ -169,7 +169,7 @@ lib deepx/infer/batch/ {
     def generate(
         *deepx/model/Weights/ #weights, *[]int64 #prompt, *[]int64 #requests, *deepx/infer/BatchSampling/ #policies
     ) -> (
-        inplace *[4,24,2,512,2,64]float32 #cache, inplace *[]int64 #output, inplace *[]int64 #counts
+        *[4,24,2,512,2,64]float32 #cache, *[]int64 #output, *[]int64 #counts
     ) {
         started:int64 = time/_now()
         context_capacity:int64 = 512

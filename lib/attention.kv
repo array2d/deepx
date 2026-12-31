@@ -7,7 +7,7 @@ lib deepx/ {
 
     def attend(
         *deepx/model/Weights/ #weights, *int64 #layer, *int64 #position, *int64 #rows
-    ) -> (inplace *[.,2,.,.,.]float32 #cache, inplace *deepx/transformer/ #state) {
+    ) -> (*[.,2,.,.,.]float32 #cache, *deepx/transformer/ #state) {
         (*state)/normalized = deepx/_attend/_attention_norm((*weights)/scales, *layer, *rows, (*state)/hidden)
         *cache, *state/ = deepx/model/project(*weights/, *layer, *position, *rows)
         (*state)/attention/context = deepx/_attend/_attention((*state)/attention/query, *cache, *layer, *position, *rows)

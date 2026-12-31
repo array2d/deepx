@@ -108,7 +108,7 @@ def separate_handoff() -> () {{
     weights/:deepx/model/mlp/Weights/ = deepx/model/mlp/upload(sample/weights/)
     prediction:[1]float64 = deepx/slots/separate(weights/, input)
     result:[1]float64 = cuda/_d2h(prediction)
-    _println(result[0])
+    println(result[0])
 }}
 """
 
@@ -201,8 +201,9 @@ def tilelang_path(rows, save):
 
 
 def tilelang_plan(rows):
-    pointer, optional = 4, 1
-    parameters = {column: (slot.kind, slot.bits) for column, slot in rows[0].items()}
+    optional, pointer, required_read = 1, 4, 8
+    parameters = {column: (slot.kind, slot.bits & ~required_read if column < 0 else slot.bits)
+                  for column, slot in rows[0].items()}
     if parameters != {-1: ("/lib/deepx/model/mlp/Weights/", pointer), -2: ("[2]float64", pointer),
                       1: ("[1]float64", pointer), 2: ("[]float64", pointer | optional)}:
         raise ValueError("deepx/model/mlp/forward: incompatible parameters for TileLang")
@@ -274,8 +275,10 @@ def layout(store, interface, testing):
             project / "bin/rwkernellayout",
             store,
             "clang",
+            "rwkernel/_assert.c",
             "rwkernel/_copy.c",
-            "rwkernel/_println.c",
+            "rwkernel/stdio/_write.c",
+            "rwkernel/stdio/_writeerror.c",
             "rwkernel/struct/_new.c",
             "rwkernel/ndarray/_at.c",
             "rwkernel/ndarray/_fill.c",
@@ -296,7 +299,7 @@ def layout(store, interface, testing):
         check=True,
     )
     model = deepx / "model/mlp"
-    for path in (deepx / "linear.kv", model / "loader.kv", model / "forward.kv"):
+    for path in (project / "stdlib/print.kv", deepx / "linear.kv", model / "loader.kv", model / "forward.kv"):
         subprocess.run([command, path, store], check=True, stdout=subprocess.DEVNULL)
     plan = plan_forward(store, interface, testing)
     for path in (tutorial / "mlp.kv", tutorial / "04-cuda.kv"):
@@ -323,7 +326,7 @@ def plan_forward(store, interface, testing):
             len(reads),
             writes,
             len(writes),
-            None,
+            (ctypes.c_uint8 * len(reads))(*([8] * len(reads))),
             None,
             0,
             message,
@@ -1131,7 +1134,7 @@ class DecoderGeometry:
             names += ("final_norm", "verify_norm", "verify_scores", "verify_rank", "verify_probabilities", "verify_greedy")
         for name in names:
             for output in operations[name].writes:
-                yield output.removeprefix("inplace ")
+                yield output.split()[-1]
 
     def inference_source(self):
         folder = deepx / "infer"
@@ -1485,35 +1488,38 @@ def decoder_operations(geometry):
         expansion.insert(0, weights["gate"])
     if "bias" in weights:
         projection.append(weights["bias"])
-    routing = [geometry.page_table] if lanes > 1 else []
+    def active(value):
+        return "r " + value if lanes > 1 else value
+
+    routing = ["r " + geometry.page_table] if lanes > 1 else []
     blocks = geometry.layers * 2 * geometry.context * geometry.keys * lanes // 128
     representations = geometry.representations
     operations = {"initialize": CudaOperation(f"{inference}/initialize", [], [cache, representations] if lanes == 1 else [cache], blocks, 128)}
     if lanes == 1:
-        operations["fork"] = CudaOperation("deepx/infer/fork", [cache, integer, representations], [cache, representations], blocks, 128)
-        operations["remember"] = CudaOperation("deepx/infer/prefill", [hidden, integer, integer], ["inplace " + representations], geometry.hidden // 4, 128)
-        operations["prefix"] = CudaOperation("deepx/infer/prefill", ["[]int64"], [tokens], geometry.context // 512, 512)
+        operations["fork"] = CudaOperation("deepx/infer/fork", ["r " + cache, integer, "r " + representations], [cache, representations], blocks, 128)
+        operations["remember"] = CudaOperation("deepx/infer/prefill", ["r " + hidden, integer, integer], ["rw " + representations], geometry.hidden // 4, 128)
+        operations["prefix"] = CudaOperation("deepx/infer/prefill", ["r []int64"], [tokens], geometry.context // 512, 512)
     else:
         operations["empty"] = CudaOperation("deepx/infer/batch/open_schedule", [], [tokens, geometry.progress, geometry.page_table], lanes * geometry.context // 512, 512)
         operations["prefix"] = CudaOperation("deepx/infer/batch/admit",
-            ["[]int64", geometry.requests, integer, integer],
-            ["inplace " + tokens, "inplace " + geometry.progress, "inplace " + geometry.page_table, f"[{lanes}]int64"],
+            ["r []int64", geometry.requests, integer, integer],
+            ["rw " + tokens, "Rw " + geometry.progress, "rW " + geometry.page_table, f"[{lanes}]int64"],
             1,
             256,
         )
-        operations["schedule"] = CudaOperation(sampling, [integer], ["inplace " + geometry.progress, position], 1, 1)
+        operations["schedule"] = CudaOperation(sampling, [integer], ["Rw " + geometry.progress, position], 1, 1)
     operations.update(
         {
-            "embedding": CudaOperation("deepx/transform", [weights["embedding"], tokens, position, integer], [hidden], geometry.hidden // 4, 128),
+            "embedding": CudaOperation("deepx/transform", [active(weights["embedding"]), active(tokens), position, integer], [hidden], geometry.hidden // 4, 128),
             "attention_norm": CudaOperation("deepx/attend", [weights["scales"]] + layer + [hidden], [hidden], 32, 128),
             "project": CudaOperation(f"{model}/project", projection + layer + [hidden], [projected], geometry.projection // 4, 128),
             "rotary": CudaOperation(f"{model}/project",
-                rotary + [projected, integer, position, integer] + routing,
-                [query, "inplace " + cache],
+                [*map(active, rotary), active(projected), integer, active(position), integer] + routing,
+                ["w " + query, "rw " + cache],
                 (geometry.queries + geometry.keys) // 4,
                 128,
             ),
-            "attention": CudaOperation("deepx/attend", [query, cache, integer, position, integer] + routing, [context], 32 * geometry.heads, 128),
+            "attention": CudaOperation("deepx/attend", [active(query), active(cache), integer, position, integer] + routing, [context], 32 * geometry.heads, 128),
             "attention_residual": CudaOperation("deepx/attend",
                 [weights["attention"]] + layer + [context, hidden],
                 [hidden],
@@ -1536,9 +1542,9 @@ def decoder_operations(geometry):
             ),
             "scores": CudaOperation(f"{model}/forward", [weights["classifier"], arrays["output"]], [scores], geometry.vocabulary // 4, 128),
             "greedy": CudaOperation(sampling,
-                [scores, integer] if lanes == 1 else [scores],
-                ["inplace " + tokens, f"[{lanes}]int64"]
-                + (["inplace " + position, "inplace " + geometry.progress] if lanes > 1 else []),
+                [scores, integer] if lanes == 1 else [active(scores)],
+                ["rw " + tokens, f"[{lanes}]int64"]
+                + (["Rw " + position, "rw " + geometry.progress] if lanes > 1 else []),
                 lanes,
                 256,
             ),
@@ -1565,20 +1571,20 @@ def decoder_operations(geometry):
             probabilities = [integer, "float64", "float64"]
             sample = [integer, "float64", "[]float64", integer] + ([] if prefix else [integer])
         else:
-            probabilities = ["[]int64", "[]float64", geometry.progress]
-            sample = ["[]int64", "[]float64", "[]float64"]
+            probabilities = ["r []int64", "r []float64", geometry.progress]
+            sample = ["r []int64", "r []float64", "r []float64"]
         operations.update(
             {
                 prefix + "rank": CudaOperation(sampling, [logits], [order], geometry.sort_blocks * count, 256),
                 prefix + "merge": CudaOperation(sampling, [order, integer, integer], [order], geometry.scan_blocks * count, 256),
                 prefix + "probabilities": CudaOperation(sampling,
-                    [logits, order, *probabilities],
-                    [cumulative],
+                    ["r " + logits, "r " + order, *probabilities],
+                    ["w " + cumulative if lanes > 1 else cumulative],
                     geometry.scan_blocks * count,
                     256,
                 ),
                 prefix + "sample": CudaOperation(sampling,
-                    [order, cumulative, *sample],
+                    [active(order), active(cumulative), *sample],
                     [f"[{count}]int64"] if prefix else selections,
                     count,
                     1024,
@@ -1588,35 +1594,35 @@ def decoder_operations(geometry):
     if lanes > 1:
         operations.update(
             {
-                "penalize": CudaOperation(sampling, ["[]float64", geometry.progress, position, tokens], ["inplace " + scores], lanes, 512),
+                "penalize": CudaOperation(sampling, ["r []float64", active(geometry.progress), position, active(tokens)], ["rw " + scores], lanes, 512),
                 "constrain": CudaOperation(sampling,
-                    ["[]int64", "[]int64", geometry.progress],
-                    ["inplace " + scores],
+                    ["r []int64", "r []int64", geometry.progress],
+                    ["rw " + scores],
                     geometry.scan_blocks * lanes,
                     256,
                 ),
-                "transition": CudaOperation(sampling, ["[]int64", "[]int64", f"[{lanes}]int64"], ["inplace " + geometry.progress], lanes, 1),
+                "transition": CudaOperation(sampling, ["r []int64", "r []int64", f"[{lanes}]int64"], ["rw " + geometry.progress], lanes, 1),
             }
         )
     else:
         normalized = f"[{rows},{geometry.hidden}]float32"
-        penalties = ["float64", integer, tokens, integer, "float64", "float64"]
+        penalties = ["float64", integer, "r " + tokens, integer, "float64", "float64"]
         operations.update(
             {
-                "penalize": CudaOperation(sampling, penalties, ["inplace " + scores], 1, 512),
-                "constrain": CudaOperation(sampling, ["[]int64", integer, integer], ["inplace " + scores], geometry.scan_blocks, 256),
+                "penalize": CudaOperation(sampling, penalties, ["rw " + scores], 1, 512),
+                "constrain": CudaOperation(sampling, ["[]int64", integer, integer], ["rw " + scores], geometry.scan_blocks, 256),
                 "verify_constrain": CudaOperation("deepx/infer/generate",
                     ["[]int64", integer, integer, tokens, integer],
-                    ["inplace " + candidates],
+                    ["rw " + candidates],
                     geometry.scan_blocks * rows,
                     256,
                 ),
                 "verify_norm": CudaOperation("deepx/infer/generate", [weights["scales"], representations, integer], [normalized], rows, 128),
                 "verify_scores": CudaOperation("deepx/infer/generate", [weights["classifier"], normalized], [candidates], geometry.vocabulary // 4, 128),
-                "verify_penalize": CudaOperation("deepx/infer/generate", penalties, ["inplace " + candidates], rows, 512),
+                "verify_penalize": CudaOperation("deepx/infer/generate", penalties, ["rw " + candidates], rows, 512),
                 "verify_greedy": CudaOperation("deepx/infer/generate", [candidates], [f"[{rows}]int64"], rows, 256),
-                "accept": CudaOperation("deepx/infer/generate", [f"[{rows}]int64", integer], ["inplace " + tokens, f"[{rows}]int64"], 1, 1),
-                "repeat": CudaOperation("deepx/infer/generate", [integer, integer], ["inplace " + tokens], 1, 1),
+                "accept": CudaOperation("deepx/infer/generate", [f"[{rows}]int64", integer], ["rw " + tokens, f"[{rows}]int64"], 1, 1),
+                "repeat": CudaOperation("deepx/infer/generate", [integer, integer], ["RW " + tokens], 1, 1),
             }
         )
     return operations
@@ -1624,7 +1630,8 @@ def decoder_operations(geometry):
 
 def operation_source(name, reads, writes, source, architecture="gpu/nvidia"):
     def signature(types, direction):
-        return ", ".join(f"{kind} #{direction}{index}" for index, kind in enumerate(types))
+        default = "R" if direction == "input" else "W"
+        return ", ".join(f"{kind if ' ' in kind else default + ' ' + kind} #{direction}{index}" for index, kind in enumerate(types))
 
     declaration = f'// def {name}({signature(reads, "input")}) -> ({signature(writes, "output")}) on {architecture}'
     return name, f"{declaration}\n{source}"
@@ -1661,28 +1668,28 @@ def draft_operations(geometry):
     mix = [weights["shifts"], index]
     return {
         "initialize": CudaOperation("deepx/infer/prepare", [], [features, cache], 5 * 2 * geometry.context * 8, 128),
-        "capture": CudaOperation("deepx/transform", [hidden, index, index], ["inplace " + features], 512, 256),
+        "capture": CudaOperation("deepx/transform", [hidden, index, index], ["rW " + features], 512, 256),
         "fusion": CudaOperation("deepx/model/dflash2/update", [weights["fusion"], index, features], [hidden], 1024, 128),
         "normalize": CudaOperation("deepx/model/dflash2/update", [weights["scales"], index, index, hidden], [hidden], 32, 128),
         "history": CudaOperation("deepx/model/dflash2/update", [weights["projection"], index, index, hidden], [projected], 512, 128),
-        "cache": CudaOperation("deepx/model/dflash2/update", [*rotary, index], ["inplace " + cache], 256, 128),
+        "cache": CudaOperation("deepx/model/dflash2/update", ["r " + weights["headscales"], "r " + projected, index, index, index], ["rw " + cache], 256, 128),
         "mask": CudaOperation("deepx/model/dflash2/propose", [index], [geometry.sequence], geometry.context // 512, 512),
         "coefficients": CudaOperation("deepx/model/dflash2/propose", [weights["coefficients"], index, hidden], [coefficients], 256, 128),
         "mix": CudaOperation("deepx/model/dflash2/propose", [*mix, hidden, coefficients], [hidden], 128, 256),
         "project": CudaOperation("deepx/model/dflash2/propose", [weights["projection"], index, hidden], [projected], 1536, 128),
-        "rotary": CudaOperation("deepx/model/dflash2/propose", rotary, [query, "inplace " + cache], 320, 128),
+        "rotary": CudaOperation("deepx/model/dflash2/propose", rotary, [query, "rW " + cache], 320, 128),
         "attention": CudaOperation("deepx/model/dflash2/propose", [query, cache, index, index, index], [hidden], 256, 128),
         "output": CudaOperation("deepx/model/dflash2/propose", [weights["attention"], index, hidden], [update], 1024, 128),
         "silu_product": CudaOperation("deepx/model/dflash2/propose", [weights["expansion"], index, hidden], [product], 3072, 128),
         "down": CudaOperation("deepx/model/dflash2/propose", [weights["contraction"], index, product], [update], 1024, 128),
-        "residual": CudaOperation("deepx/model/dflash2/propose", [*mix, update, coefficients], ["inplace " + hidden], 128, 256),
+        "residual": CudaOperation("deepx/model/dflash2/propose", [*mix, update, coefficients], ["RW " + hidden], 128, 256),
         "final_norm": CudaOperation("deepx/model/dflash2/propose", [weights["scales"], hidden], [update], 8, 128),
         "selection": CudaOperation("deepx/model/dflash2/propose", [weights["selection"], update], [selection], 64, 128),
         "shortlist": CudaOperation("deepx/model/dflash2/propose", [scores], [shortlist], 7 * 149, 256),
         "merge": CudaOperation("deepx/model/dflash2/propose", [shortlist], [finalists], 7, 256),
         "choose": CudaOperation("deepx/model/dflash2/propose",
             [weights["transitions"], scores, selection, finalists, index],
-            ["inplace " + geometry.sequence],
+            ["RW " + geometry.sequence],
             1,
             32,
         ),
@@ -3262,6 +3269,8 @@ def place_model(library, layout_only, report=None):
         check=True,
         stdout=subprocess.DEVNULL,
     )
+    subprocess.run([project / "bin/kvlanglayout", project / "stdlib/print.kv", library.connection],
+                   check=True, stdout=subprocess.DEVNULL)
     operations = decoder_operations(geometry)
     implementations = decoder_definitions(geometry, operations)
     groups = [operations]

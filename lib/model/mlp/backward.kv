@@ -18,7 +18,7 @@ lib deepx/model/mlp/ {
         }
     }
 
-    def update(*deepx/model/mlp/Weights/ #gradient, *float64 #rate) -> (inplace *deepx/model/mlp/Weights/ #weights) {
+    def update(*deepx/model/mlp/Weights/ #gradient, *float64 #rate) -> (*deepx/model/mlp/Weights/ #weights) {
         width:int64 = ndarray/_numel((*weights)/hidden_bias)
         row:int64 = 0
         while (row < width) {
