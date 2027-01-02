@@ -299,7 +299,8 @@ def layout(store, interface, testing):
         check=True,
     )
     model = deepx / "model/mlp"
-    for path in (project / "stdlib/print.kv", deepx / "linear.kv", model / "loader.kv", model / "forward.kv"):
+    for path in (project / "stdlib/stdio/print.kv", project / "stdlib/print.kv",
+                 deepx / "linear.kv", model / "loader.kv", model / "forward.kv"):
         subprocess.run([command, path, store], check=True, stdout=subprocess.DEVNULL)
     plan = plan_forward(store, interface, testing)
     for path in (tutorial / "mlp.kv", tutorial / "04-cuda.kv"):
@@ -3270,8 +3271,9 @@ def place_model(library, layout_only, report=None):
         check=True,
         stdout=subprocess.DEVNULL,
     )
-    subprocess.run([project / "bin/kvlanglayout", project / "stdlib/print.kv", library.connection],
-                   check=True, stdout=subprocess.DEVNULL)
+    for source in ("stdlib/stdio/print.kv", "stdlib/print.kv"):
+        subprocess.run([project / "bin/kvlanglayout", project / source, library.connection],
+                       check=True, stdout=subprocess.DEVNULL)
     operations = decoder_operations(geometry)
     implementations = decoder_definitions(geometry, operations)
     groups = [operations]

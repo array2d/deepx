@@ -47,7 +47,8 @@ def prepare(store):
                "cuda/_h2d", "networld/fs/_read", "string/_encode", "string/_cmp", "struct/_new")
     subprocess.run([tools / "rwkernellayout", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
                     tensor, project / "lib/gguf/_tensor.c", project / "lib/quantization/_q8_0.c"], check=True)
-    subprocess.run([command, kvlang / "stdlib/print.kv", store], check=True, stdout=subprocess.DEVNULL)
+    for source in ("stdlib/stdio/print.kv", "stdlib/print.kv"):
+        subprocess.run([command, kvlang / source, store], check=True, stdout=subprocess.DEVNULL)
     with connection(store) as handle:
         check_operator_parameters(handle, "gguf/_tensor", ["[]char/utf8|[]char/utf32"], ["map", "map"])
         check_operator_parameters(handle, "quantization/_q8_0", ["[+]float32|[+]uint16"], ["[+]uint8"])
