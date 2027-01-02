@@ -9,7 +9,7 @@ lib deepx/ {
         *deepx/model/Weights/ #weights, *int64 #layer, *int64 #position, *int64 #rows
     ) -> (*[.,2,.,.,.]float32 #cache, *deepx/transformer/ #state) {
         (*state)/normalized = deepx/_attend/_attention_norm((*weights)/scales, *layer, *rows, (*state)/hidden)
-        *cache, *state/ = deepx/model/project(*weights/, *layer, *position, *rows)
+        deepx/model/project(*weights/, *layer, *position, *rows) -> (*cache, *state/)
         (*state)/attention/context = deepx/_attend/_attention((*state)/attention/query, *cache, *layer, *position, *rows)
         (*state)/residual = deepx/_attend/_attention_residual((*weights)/attention, *layer, *rows, (*state)/attention/context, (*state)/hidden)
     }

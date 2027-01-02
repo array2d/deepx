@@ -214,14 +214,14 @@ lib deepx/train/differentiation/ {
         address:[2]int64 = ndarray/_fill(*row,0)
         instruction:[]char/utf32 = (*function)/names/{address}
         if (string/_cmp(instruction,"_return") == 0) {
-            *program/, *failure = deepx/train/differentiation/finish()
+            deepx/train/differentiation/finish() -> (*program/, *failure)
             return
         }
         number:[]char/utf32 = string/_formatint(*row,10)
         if (string/_cmp(instruction,"_goto") == 0 || string/_cmp(instruction,"_isnullptr") == 0) {
             successor:int64 = deepx/train/differentiation/next(*function/,*row)
             if (successor > *row) {
-                *program/, *failure = deepx/train/differentiation/transform(*function/,successor)
+                deepx/train/differentiation/transform(*function/,successor) -> (*program/, *failure)
                 return
             }
         }
@@ -264,16 +264,16 @@ lib deepx/train/differentiation/ {
         }
         column_number:int64 = -1
         if (rectify) { column_number = 1 }
-        *program/, left:[]char/utf32, left_symbol:[]char/utf32 = deepx/train/differentiation/operand(*function/,*row,column_number)
+        deepx/train/differentiation/operand(*function/,*row,column_number) -> (*program/, left:[]char/utf32, left_symbol:[]char/utf32)
         right:[]char/utf32 = ""
         right_symbol:[]char/utf32 = ""
         bias:[]char/utf32 = ""
         bias_symbol:[]char/utf32 = ""
         if (pair || linear) {
-            *program/, right, right_symbol = deepx/train/differentiation/operand(*function/,*row,-2)
+            deepx/train/differentiation/operand(*function/,*row,-2) -> (*program/, right, right_symbol)
         }
         if (linear) {
-            *program/, bias, bias_symbol = deepx/train/differentiation/operand(*function/,*row,-3)
+            deepx/train/differentiation/operand(*function/,*row,-3) -> (*program/, bias, bias_symbol)
         }
         (*program)/required/{destination} = 0
         (*program)/versions/{output} = *row
@@ -288,29 +288,29 @@ lib deepx/train/differentiation/ {
         (*program)/derivatives/{key} = ""
         if (string/_cmp(output,"*[0,1]") == 0) { (*program)/result = destination }
 
-        *program/, problem:[]char/utf32 = deepx/train/differentiation/transform(*function/,*row + 1)
+        deepx/train/differentiation/transform(*function/,*row + 1) -> (*program/, problem:[]char/utf32)
         *failure = problem
         if (string/_len(problem) > 0) { return }
         upstream:[]char/utf32 = (*program)/derivatives/{key}
         if (string/_len(upstream) == 0) { return }
         if (element) {
-            *program/ = deepx/train/differentiation/scatter(left_symbol,indices,upstream,number)
+            deepx/train/differentiation/scatter(left_symbol,indices,upstream,number) -> (*program/)
         } else if (linear) {
             *program/ = deepx/train/differentiation/require(left_symbol)
             input_gradient:[]char/utf32 = "feature" + number
             weight_gradient:[]char/utf32 = "matrix" + number
             bias_gradient:[]char/utf32 = "offset" + number
-            *program/, features:[]char/utf32 = deepx/train/differentiation/tensor_target(left_symbol,input_gradient,"[]float64")
-            *program/, matrix:[]char/utf32 = deepx/train/differentiation/tensor_target(right_symbol,weight_gradient,"[+]float64")
-            *program/, offset:[]char/utf32 = deepx/train/differentiation/tensor_target(bias_symbol,bias_gradient,"[]float64")
+            deepx/train/differentiation/tensor_target(left_symbol,input_gradient,"[]float64") -> (*program/, features:[]char/utf32)
+            deepx/train/differentiation/tensor_target(right_symbol,weight_gradient,"[+]float64") -> (*program/, matrix:[]char/utf32)
+            deepx/train/differentiation/tensor_target(bias_symbol,bias_gradient,"[]float64") -> (*program/, offset:[]char/utf32)
             (*program)/reverse = (*program)/reverse + "    " + features + ", " + matrix + ", " + offset + " = deepx/linear_backward(" + left + ", " + right + ", " + upstream + ")\n"
-            *program/ = deepx/train/differentiation/contribute(left_symbol,input_gradient)
-            *program/ = deepx/train/differentiation/contribute(right_symbol,weight_gradient)
-            *program/ = deepx/train/differentiation/contribute(bias_symbol,bias_gradient)
+            deepx/train/differentiation/contribute(left_symbol,input_gradient) -> (*program/)
+            deepx/train/differentiation/contribute(right_symbol,weight_gradient) -> (*program/)
+            deepx/train/differentiation/contribute(bias_symbol,bias_gradient) -> (*program/)
         } else if (rectify) {
             (*program)/required/{destination} = 1
             (*program)/reverse = (*program)/reverse + "    slope" + number + ":[]float64 = deepx/relu_backward(" + storage + ", " + upstream + ")\n"
-            *program/ = deepx/train/differentiation/contribute(left_symbol,"slope" + number)
+            deepx/train/differentiation/contribute(left_symbol,"slope" + number) -> (*program/)
         } else {
             slope:[]char/utf32 = "slope" + number
             (*program)/reverse = (*program)/reverse + "    " + slope + ":float64 = " + upstream + "\n"
@@ -330,8 +330,8 @@ lib deepx/train/differentiation/ {
                 first_term = slope + " ÷ " + right
                 second_term = "-" + slope + " × " + destination + " ÷ " + right
             }
-            *program/ = deepx/train/differentiation/contribute(left_symbol,first_term)
-            if (pair) { *program/ = deepx/train/differentiation/contribute(right_symbol,second_term) }
+            deepx/train/differentiation/contribute(left_symbol,first_term) -> (*program/)
+            if (pair) { deepx/train/differentiation/contribute(right_symbol,second_term) -> (*program/) }
         }
         if ((*program)/required/{destination} == 0) { return }
         *program/ = deepx/train/differentiation/require(left_symbol)
@@ -343,7 +343,7 @@ lib deepx/train/differentiation/ {
         if (element) { declaration = declaration + "ndarray/_at(" + left + ", " + indices + ")" }
         if (linear) { declaration = "    " + destination + ":[]float64 = deepx/linear(" + left + ", " + right + ", " + bias + ")" }
         if (rectify) {
-            declaration = "    " + storage + " = deepx/relu()"
+            declaration = "    deepx/relu() -> (" + storage + ")"
             if (string/_cmp(storage,left) != 0) {
                 declaration = "    " + storage + ":[]float64 = ndarray/_copy(" + left + ")\n" + declaration
             }
@@ -430,7 +430,7 @@ lib deepx/train/ {
             *backward = "error: " + *function + " .param/[0,1] expected a mandatory W float64 scalar or array"
             return
         }
-        program/, problem:[]char/utf32 = deepx/train/differentiation/transform(original/,1)
+        deepx/train/differentiation/transform(original/,1) -> (program/, problem:[]char/utf32)
         if (string/_len(problem) != 0) {
             *backward = "error: " + *function + ":" + problem
             return
@@ -438,7 +438,7 @@ lib deepx/train/ {
         assignments:[]char/utf32 = deepx/train/differentiation/outputs(program/)
         name:[]char/utf32 = "derivative/" + *function
         signature:[]char/utf32 = "def " + name + "(" + inputs + "*" + result + " #upstream) -> (" + outputs + ") {\n"
-        (/lib/, status:[]char/utf32) = kvlang/_layout(signature + program/declarations + program/reverse + assignments + "}\n")
+        kvlang/_layout(signature + program/declarations + program/reverse + assignments + "}\n") -> (/lib/, status:[]char/utf32)
         if (string/_len(status) > 0) {
             *backward = status
             return

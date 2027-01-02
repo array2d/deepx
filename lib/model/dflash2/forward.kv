@@ -39,7 +39,7 @@ lib deepx/model/dflash2/ {
         layer:int64 = 0
         while (layer < 5) {
             (*state)/attention/projected = deepx/model/dflash2/_update/_history((*weights)/projection, layer, *rows, (*state)/normalized)
-            (*state)/cache = deepx/model/dflash2/_update/_cache((*weights)/headscales, (*state)/attention/projected, layer, *position, *rows)
+            deepx/model/dflash2/_update/_cache((*weights)/headscales, (*state)/attention/projected, layer, *position, *rows) -> ((*state)/cache)
             layer = layer + 1
         }
     }
@@ -59,14 +59,14 @@ lib deepx/model/dflash2/ {
             (*state)/mixed = deepx/model/dflash2/_propose/_mix((*weights)/shifts, phase, (*state)/normalized, (*state)/coefficients)
             if (phase % 2 == 0) {
                 (*state)/attention/projected = deepx/model/dflash2/_propose/_project((*weights)/projection, layer, (*state)/mixed)
-                (*state)/attention/query, (*state)/cache = deepx/model/dflash2/_propose/_rotary((*weights)/headscales, (*state)/attention/projected, layer, *position)
+                deepx/model/dflash2/_propose/_rotary((*weights)/headscales, (*state)/attention/projected, layer, *position) -> ((*state)/attention/query, (*state)/cache)
                 (*state)/attention/context = deepx/model/dflash2/_propose/_attention((*state)/attention/query, (*state)/cache, layer, *begin, *position)
                 (*state)/update = deepx/model/dflash2/_propose/_output((*weights)/attention, layer, (*state)/attention/context)
             } else {
                 (*state)/product = deepx/model/dflash2/_propose/_silu_product((*weights)/expansion, layer, (*state)/mixed)
                 (*state)/update = deepx/model/dflash2/_propose/_down((*weights)/contraction, layer, (*state)/product)
             }
-            (*state)/hidden = deepx/model/dflash2/_propose/_residual((*weights)/shifts, phase, (*state)/update, (*state)/coefficients)
+            deepx/model/dflash2/_propose/_residual((*weights)/shifts, phase, (*state)/update, (*state)/coefficients) -> ((*state)/hidden)
             phase = phase + 1
         }
         (*state)/output = deepx/model/dflash2/_propose/_final_norm((*weights)/scales, (*state)/hidden)
@@ -74,7 +74,7 @@ lib deepx/model/dflash2/ {
         (*state)/scores = deepx/infer/_generate/_verify_scores(*classifier, (*state)/output)
         (*state)/shortlist = deepx/model/dflash2/_propose/_shortlist((*state)/scores)
         (*state)/finalists = deepx/model/dflash2/_propose/_merge((*state)/shortlist)
-        *sequence = deepx/model/dflash2/_propose/_choose((*weights)/transitions, (*state)/scores, (*state)/selection, (*state)/finalists, *position)
+        deepx/model/dflash2/_propose/_choose((*weights)/transitions, (*state)/scores, (*state)/selection, (*state)/finalists, *position) -> (*sequence)
         *proposed = *proposed + 7
     }
 }

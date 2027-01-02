@@ -3,7 +3,7 @@ lib deepx/model/llama/ {
         *deepx/model/llama/Weights/ #weights, *int64 #layer, *int64 #position, *int64 #rows
     ) -> (*[32,2,512,8,128]float32 #cache, *deepx/transformer/ #state) {
         (*state)/attention/projected = deepx/model/llama/_project/_project((*weights)/projection, *layer, *rows, (*state)/normalized)
-        (*state)/attention/query, *cache = deepx/model/llama/_project/_rotary((*state)/attention/projected, *layer, *position, *rows)
+        deepx/model/llama/_project/_rotary((*state)/attention/projected, *layer, *position, *rows) -> ((*state)/attention/query, *cache)
     }
 
     def forward(
@@ -13,7 +13,7 @@ lib deepx/model/llama/ {
         *[32,2,512,8,128]float32 #cache,
         *deepx/transformer/ #state, optional *[128256]float32 #scores
     ) {
-        *cache, *state/ = deepx/transform(*weights/, *tokens, *position, *rows, 32)
+        deepx/transform(*weights/, *tokens, *position, *rows, 32) -> (*cache, *state/)
         if (!isnullptr(scores)) {
             (*state)/output = deepx/model/llama/_forward/_final_norm((*weights)/scales, *rows, (*state)/hidden)
             *scores = deepx/model/llama/_forward/_scores((*weights)/classifier, (*state)/output)
