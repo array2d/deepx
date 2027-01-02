@@ -68,7 +68,7 @@ lib deepx/infer/ {
                 input:[]int64 = cuda/_h2d(prior)
                 sequence:[512]int64 = deepx/infer/_prefill/_prefix(input)
             } else {
-                *cache, *representations, state/:deepx/transformer/, sequence:[512]int64, scores:[151936]float32 = deepx/infer/prefill(*weights/, *prompt, index, *batch)
+                deepx/infer/prefill(*weights/, *prompt, index, *batch) -> (*cache, *representations, state/:deepx/transformer/, sequence:[512]int64, scores:[151936]float32)
                 while (index + 1 < length) {
                     (*history)[index] = (*prompt)[index]
                     index = index + 1
@@ -93,22 +93,22 @@ lib deepx/infer/ {
                 if (!replay && *lookup > 0 && produced > 0 && produced + verification_rows <= *limit) {
                     repeat = deepx/infer/lookup(*history, index, token, *lookup)
                     if (repeat > 0) {
-                        sequence = deepx/infer/_generate/_repeat(repeat, index)
+                        deepx/infer/_generate/_repeat(repeat, index) -> (sequence)
                         repeated = repeated + verification_rows - 1
                     }
                 }
                 if ((replay && index + verification_rows <= end) || repeat > 0) {
                     if (!replay) {
-                        *cache, state/:deepx/transformer/, _ = deepx/model/forward(*weights/, sequence, index, verification_rows)
-                        *representations = deepx/infer/_prefill/_remember(state/hidden, index, verification_rows)
+                        deepx/model/forward(*weights/, sequence, index, verification_rows) -> (*cache, state/:deepx/transformer/, _)
+                        deepx/infer/_prefill/_remember(state/hidden, index, verification_rows) -> (*representations)
                     }
                     normalized:[4,896]float32 = deepx/infer/_generate/_verify_norm((*weights)/scales, *representations, index)
                     predictions:[4,151936]float32 = deepx/infer/_generate/_verify_scores((*weights)/embedding, normalized)
                     if (penalize) {
-                        predictions = deepx/infer/_generate/_verify_penalize(penalty, index + 1, sequence, length, presence, frequency)
+                        deepx/infer/_generate/_verify_penalize(penalty, index + 1, sequence, length, presence, frequency) -> (predictions)
                     }
                     if (constrained) {
-                        predictions = deepx/infer/_generate/_verify_constrain(rules, node, *limit - produced, sequence, index + 1)
+                        deepx/infer/_generate/_verify_constrain(rules, node, *limit - produced, sequence, index + 1) -> (predictions)
                     }
                     if (temperature > 0.0) {
                         ranked:[4,151936]uint64 = deepx/infer/_generate/_verify_rank(predictions)
@@ -124,7 +124,7 @@ lib deepx/infer/ {
                     } else {
                         choices:[4]int64 = deepx/infer/_generate/_verify_greedy(predictions)
                     }
-                    sequence, decisions:[4]int64 = deepx/infer/_generate/_accept(choices, index + 1)
+                    deepx/infer/_generate/_accept(choices, index + 1) -> (sequence, decisions:[4]int64)
                     host:[]int64 = cuda/_d2h(decisions)
                     group = verification_rows
                     proposed = proposed + verification_rows - 1
@@ -134,15 +134,15 @@ lib deepx/infer/ {
                         scores:[151936]float32 = deepx/model/_forward/_scores((*weights)/embedding, cached)
                     } else {
                         if (produced > 0) {
-                            *cache, state/, scores:[151936]float32 = deepx/model/forward(*weights/, sequence, index, 1)
-                            *representations = deepx/infer/_prefill/_remember(state/hidden, index, 1)
+                            deepx/model/forward(*weights/, sequence, index, 1) -> (*cache, state/, scores:[151936]float32)
+                            deepx/infer/_prefill/_remember(state/hidden, index, 1) -> (*representations)
                         }
                     }
                     if (penalize) {
-                        scores = deepx/infer/_generate/_penalize(penalty, index + 1, sequence, length, presence, frequency)
+                        deepx/infer/_generate/_penalize(penalty, index + 1, sequence, length, presence, frequency) -> (scores)
                     }
                     if (constrained) {
-                        scores = deepx/infer/_generate/_constrain(rules, node, *limit - produced)
+                        deepx/infer/_generate/_constrain(rules, node, *limit - produced) -> (scores)
                     }
                     if (temperature > 0.0) {
                         order:[151936]uint64 = deepx/infer/_generate/_rank(scores)
@@ -154,9 +154,9 @@ lib deepx/infer/ {
                             merge_width = merge_width + merge_width
                         }
                         cumulative:[152064]float64 = deepx/infer/_generate/_probabilities(scores, order, candidates, temperature, minimum)
-                        sequence, selected:[1]int64 = deepx/infer/_generate/_sample(order, cumulative, candidates, mass, draws, produced, index + 1)
+                        deepx/infer/_generate/_sample(order, cumulative, candidates, mass, draws, produced, index + 1) -> (sequence, selected:[1]int64)
                     } else {
-                        sequence, selected:[1]int64 = deepx/infer/_generate/_greedy(scores, index + 1)
+                        deepx/infer/_generate/_greedy(scores, index + 1) -> (sequence, selected:[1]int64)
                     }
                     host:[]int64 = cuda/_d2h(selected)
                 }
@@ -172,7 +172,7 @@ lib deepx/infer/ {
                     produced = produced + 1
                     row = row + 1
                     stopped = token == 151645 || token == 151643
-                    if (constrained) { node = deepx/infer/transition(*grammar, token) }
+                    if (constrained) { deepx/infer/transition(*grammar, token) -> (node) }
                     if (row < group) {
                         if (host[row] < 0) {
                             replay = false

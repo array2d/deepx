@@ -25,7 +25,7 @@ fields = ("hidden_weight", "hidden_bias", "output_weight", "output_bias")
 
 
 def run(store, function, reads=(), writes=()):
-    command = [tools / "kvlang", "run", store, "/lib/" + function]
+    command = [tools / "kvlang", "call", store, "/lib/" + function]
     command.extend("--read=/test/" + key for key in reads)
     command.extend("--write=_" if key == "_" else "--write=/test/" + key for key in writes)
     result = subprocess.run(command, text=True, capture_output=True)
@@ -44,7 +44,7 @@ def prepare(store):
         assert rejected.returncode and b"_tensor.c:1:" in rejected.stderr and b"unsupported c" in rejected.stderr, rejected
     kernels = ("_assert", "_copy", "stdio/_write", "stdio/_writeerror", "ndarray/_at", "ndarray/_set", "ndarray/_fill",
                "ndarray/_copy", "ndarray/_numel", "ndarray/_shape", "ndarray/_reinterpret", "ndarray/_reshape",
-               "networld/fs/_read", "string/_encode", "string/_cmp", "struct/_new")
+               "cuda/_h2d", "networld/fs/_read", "string/_encode", "string/_cmp", "struct/_new")
     subprocess.run([tools / "rwkernellayout", store, "clang", *(kvlang / "rwkernel" / (name + ".c") for name in kernels),
                     tensor, project / "lib/gguf/_tensor.c", project / "lib/quantization/_q8_0.c"], check=True)
     subprocess.run([command, kvlang / "stdlib/print.kv", store], check=True, stdout=subprocess.DEVNULL)
@@ -177,7 +177,7 @@ def compare_pytorch(data, step):
 
 def check_transform(store):
     source = """def install(*[]char/utf32 #source) -> (/lib/, *[]char/utf32 #result) {
-    (/lib/, *result) = kvlang/_layout(*source)
+    kvlang/_layout(*source) -> (/lib/, *result)
 }
 def inspect(*[]char/utf32 #name) -> (*map #result) {
     *result/ = kvlang/_function(*name)
@@ -212,7 +212,7 @@ def shared(*[2]float64 #input, *[2,2]float64 #weight, *[2]float64 #bias) -> (*[2
 def reuse(*[2]float64 #input, *[2,2]float64 #weight, *[2]float64 #bias) -> (*[2]float64 #output) {
     hidden:[]float64 = deepx/linear(*input, *weight, *bias)
     next:[]float64 = deepx/linear(hidden, *weight, *bias)
-    hidden = deepx/relu()
+    deepx/relu() -> (hidden)
     *output = deepx/linear(next, *weight, hidden)
 }
 def nested(*tutorial/Sample/ #sample) -> (*float64 #value) {
@@ -408,6 +408,11 @@ def check_resume(store, data, expected):
 def check_thread_numbers(store):
     with connection(store) as handle:
         library = inference.DecoderLibrary(store, handle, None)
+        inference.scalar_input(handle, "/test/binding/prediction", 10.5, "float64")
+        inference.scalar_input(handle, "/test/binding/target", 1.5, "float64")
+        inference.start(library, "deepx/train/half_squared_error",
+                        ["/test/binding/prediction", "/test/binding/target"], ["/test/binding/error"])
+        assert inference.read_key(handle, "/test/binding/error", "float64").item() == 40.5
         identifier = (1 << 64) - 1
         inference.scalar_input(handle, "/vthread/‥nextvid", identifier, "uint64")
         assert test.execute(store, "/lib/tutorial/forward", steps=0) == str(identifier)
@@ -545,7 +550,7 @@ def measure_forward(store, data, profiler, directory):
         ("evaluate_saved", ("_linear_relu_linear2x4x1_save",)),
     ):
         trace = directory / entry
-        command = [profiler, "--export-profile", trace, tools / "kvlang", "run", store, "/lib/" + entry,
+        command = [profiler, "--export-profile", trace, tools / "kvlang", "call", store, "/lib/" + entry,
                    *bindings, "--write=/test/" + entry]
         saved = entry == "evaluate_saved"
         if saved:
@@ -726,7 +731,7 @@ def check_cuda(profiler):
             test.check(test.space.kvspaceMakeIndex(handle, b"/test/", 6, None, test.text_strict), "/test/")
             data = inference.Definition(handle, test.space, "/test/")
             load_sample(store, data)
-            command = [tools / "kvlang", "run", store, "/lib/tutorial/cuda_predict", "--read=/test/loaded/",
+            command = [tools / "kvlang", "call", store, "/lib/tutorial/cuda_predict", "--read=/test/loaded/",
                        "--read=/test/sample/input", "--write=/test/prediction"]
             with test.holder(store):
                 subprocess.run(command, check=True, timeout=60)

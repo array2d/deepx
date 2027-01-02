@@ -14,8 +14,8 @@ lib deepx/ {
         (*state)/hidden = deepx/_transform/_embedding((*weights)/embedding, *tokens, *position, *rows)
         layer:int64 = 0
         while (layer < *layers) {
-            *cache, *state/ = deepx/attend(*weights/, layer, *position, *rows)
-            *state/ = deepx/feed_forward(*weights/, layer, *rows)
+            deepx/attend(*weights/, layer, *position, *rows) -> (*cache, *state/)
+            deepx/feed_forward(*weights/, layer, *rows) -> (*state/)
             layer = layer + 1
         }
     }

@@ -8,7 +8,7 @@ DeepX 用 KVLang 表达深度学习模型、训练与推理。读模型时，从
 
 ```kv
 hidden:[]float64 = deepx/linear(*input, (*weights)/hidden_weight, (*weights)/hidden_bias)
-hidden = deepx/relu()
+deepx/relu() -> (hidden)
 *output = deepx/linear(hidden, (*weights)/output_weight, (*weights)/output_bias)
 ```
 

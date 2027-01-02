@@ -3,7 +3,7 @@ lib deepx/model/qwen2/ {
         *deepx/model/qwen2/Weights/ #weights, *int64 #layer, *int64 #position, *int64 #rows
     ) -> (*[24,2,512,2,64]float32 #cache, *deepx/transformer/ #state) {
         (*state)/attention/projected = deepx/model/qwen2/_project/_project((*weights)/projection, (*weights)/bias, *layer, *rows, (*state)/normalized)
-        (*state)/attention/query, *cache = deepx/model/qwen2/_project/_rotary((*state)/attention/projected, *layer, *position, *rows)
+        deepx/model/qwen2/_project/_rotary((*state)/attention/projected, *layer, *position, *rows) -> ((*state)/attention/query, *cache)
     }
 
     def forward(
@@ -13,7 +13,7 @@ lib deepx/model/qwen2/ {
         *[24,2,512,2,64]float32 #cache,
         *deepx/transformer/ #state, optional *[151936]float32 #scores
     ) {
-        *cache, *state/ = deepx/transform(*weights/, *tokens, *position, *rows, 24)
+        deepx/transform(*weights/, *tokens, *position, *rows, 24) -> (*cache, *state/)
         if (!isnullptr(scores)) {
             (*state)/output = deepx/model/qwen2/_forward/_final_norm((*weights)/scales, *rows, (*state)/hidden)
             *scores = deepx/model/qwen2/_forward/_scores((*weights)/embedding, (*state)/output)

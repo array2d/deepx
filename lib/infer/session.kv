@@ -41,11 +41,11 @@ lib deepx/infer/ {
                 if (rows > 32) { rows = 32 }
             }
             if (index + rows < length) {
-                *cache, *state/, _ = deepx/model/forward(*weights/, *sequence, index, rows)
+                deepx/model/forward(*weights/, *sequence, index, rows) -> (*cache, *state/, _)
             } else {
-                *cache, *state/, *scores = deepx/model/forward(*weights/, *sequence, index, rows)
+                deepx/model/forward(*weights/, *sequence, index, rows) -> (*cache, *state/, *scores)
             }
-            *representations = deepx/infer/_prefill/_remember((*state)/hidden, index, rows)
+            deepx/infer/_prefill/_remember((*state)/hidden, index, rows) -> (*representations)
             index = index + rows
         }
     }
@@ -54,7 +54,7 @@ lib deepx/infer/ {
         *deepx/model/Weights/ #weights,
         *[]int64 #prompt, *bool #batch
     ) -> (*[24,2,512,2,64]float32 #cache, *[512,896]float32 #representations, *[151936]float32 #snapshot) {
-        *cache, *representations, state/:deepx/transformer/, sequence:[512]int64, scores:[151936]float32 = deepx/infer/prefill(*weights/, *prompt, 0, *batch)
+        deepx/infer/prefill(*weights/, *prompt, 0, *batch) -> (*cache, *representations, state/:deepx/transformer/, sequence:[512]int64, scores:[151936]float32)
         *snapshot = cuda/_d2h(scores)
     }
 }

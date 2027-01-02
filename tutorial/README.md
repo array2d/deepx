@@ -28,7 +28,7 @@ space="shm://$directory/library"
 tools=../kvlang/bin
 kernels=../kvlang/rwkernel
 "$tools/rwkernellayout" "$space" clang \
-  "$kernels"/{_assert,_copy,stdio/{_write,_writeerror},ndarray/{_at,_set,_fill,_copy,_numel,_shape,_reinterpret,_reshape},networld/fs/_read}.c \
+  "$kernels"/{_assert,_copy,cuda/_h2d,stdio/{_write,_writeerror},ndarray/{_at,_set,_fill,_copy,_numel,_shape,_reinterpret,_reshape},networld/fs/_read}.c \
   "$kernels"/{string/{_encode,_cmp,_len,_formatint,_find,_concat,_slice},struct/_new,map/_new,kvspace/{_listlen,_listat},kvlang/{_resolvekey,_function,_layout}}.c \
   lib/safetensors/_tensor.c
 for source in ../kvlang/stdlib/print.kv lib/linear.kv lib/model/mlp/{loader,forward}.kv lib/train/{loss,optimizer,differentiate}.kv lib/model/mlp/backward.kv tutorial/{mlp,01-forward,02-backward}.kv
@@ -60,8 +60,8 @@ prediction:[1]float64, _ = deepx/model/mlp/forward(sample/weights/, sample/input
 
 ```kv
 def differentiate() -> (/lib/) {
-    (/lib/, model:[]char/utf32) = deepx/train/differentiate("deepx/model/mlp/forward")
-    (/lib/, objective:[]char/utf32) = deepx/train/differentiate("deepx/train/half_squared_error")
+    deepx/train/differentiate("deepx/model/mlp/forward") -> (/lib/, model:[]char/utf32)
+    deepx/train/differentiate("deepx/train/half_squared_error") -> (/lib/, objective:[]char/utf32)
     println(model)
     println(objective)
 }
@@ -106,7 +106,7 @@ derivative/deepx/train/half_squared_error
 [第三课](03-train.kv)连续使用同一个样本。每步先用同一份权重完成前向和反向，再执行[梯度下降](../lib/train/optimizer.kv)。布局器从训练步骤推导原键的读写契约。调用时 `sample/weights/` 只占一个写参数位。
 
 ```kv
-sample/weights/, loss:float64 = tutorial/step(sample/input, sample/target, 0.005)
+tutorial/step(sample/input, sample/target, 0.005) -> (sample/weights/, loss:float64)
 ```
 
 步号从 0 开始。每行损失属于本次更新前的权重。步号 7 对应的损失约为 `0.400221`，第 8 次更新后的预测为 `2.1673321936169243`，据此算得损失约为 `0.222666`。这组数值用来核对梯度和更新顺序。

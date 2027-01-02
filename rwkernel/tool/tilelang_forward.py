@@ -661,9 +661,10 @@ def verify_handoff(store, profiler):
         process = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=60)
         if process.returncode:
             raise RuntimeError(process.stderr)
-        current = re.search(r"^vid=(\d+)$", process.stderr, re.MULTILINE)[1]
-        assert identifier is None or current == identifier
-        identifier = current
+        if steps:
+            current = re.search(r"^paused vid=(\d+)$", process.stderr, re.MULTILINE)[1]
+            assert identifier is None or current == identifier
+            identifier = current
         if profiler:
             rows = list(csv.reader(process.stderr.splitlines()))
             activities = {row[-1]: int(row[3]) for row in rows if row and row[0] == "GPU activities"}
@@ -1097,12 +1098,12 @@ class DecoderGeometry:
             loader = loader.replace("    def Weights/ {", "    def Weights/ {\n        draft/:deepx/model/dflash2/Weights/")
             loader = loader.replace("\n    }\n}", "\n        (*weights)/draft/ = deepx/model/dflash2/upload((*source)/draft/)\n    }\n}")
             source = source.replace("    def transformer/ {", "    def transformer/ {\n        features:[32,20480]float32\n        draft/:deepx/model/dflash2/Buffers/")
-            source = source.replace("            *cache, *state/ = deepx/attend(", """            if (*collect && layer % 8 == 2) {
-                (*state)/features = deepx/_transform/_capture((*state)/hidden, layer, *rows)
+            source = source.replace("            deepx/attend(", """            if (*collect && layer % 8 == 2) {
+                deepx/_transform/_capture((*state)/hidden, layer, *rows) -> ((*state)/features)
             }
-            *cache, *state/ = deepx/attend(""")
+            deepx/attend(""")
             source = source.replace("        if (!isnullptr(scores))", """        if (*collect) {
-            (*state)/draft/ = deepx/model/dflash2/update((*weights)/draft/, (*state)/features, *position, *rows)
+            deepx/model/dflash2/update((*weights)/draft/, (*state)/features, *position, *rows) -> ((*state)/draft/)
         }
         if (!isnullptr(scores))""")
         source = source.replace("*int64 #position, *int64 #rows", positions)
@@ -3009,9 +3010,9 @@ def attach_draft(program):
         .replace("previous:int64 = *position", "previous:int64 = *position\n            begin:int64 = index")
         .replace("end:int64 = length", "end:int64 = length\n            assist:bool, model_proposed:int64, model_accepted:int64 = deepx/model/dflash2/start(replay, *draft_cost, *limit)")
         .replace("*prompt, index, *batch)", "*prompt, index, *batch, assist)")
-        .replace("                if ((replay && index + verification_rows <= end) || repeat > 0) {", """                assist, draft:bool = deepx/model/dflash2/schedule(*limit, produced, *draft_cost, model_proposed, model_accepted, repeat)
+        .replace("                if ((replay && index + verification_rows <= end) || repeat > 0) {", """                deepx/model/dflash2/schedule(*limit, produced, *draft_cost, model_proposed, model_accepted, repeat) -> (assist, draft:bool)
                 if (draft) {
-                    state/draft/, sequence, model_proposed = deepx/model/dflash2/propose((*weights)/draft/, (*weights)/embedding, (*weights)/classifier, token, index, begin)
+                    deepx/model/dflash2/propose((*weights)/draft/, (*weights)/embedding, (*weights)/classifier, token, index, begin) -> (state/draft/, sequence, model_proposed)
                 }
                 if ((replay && index + verification_rows <= end) || repeat > 0 || draft) {""")
         .replace("sequence, index, verification_rows)", "sequence, index, verification_rows, assist)")
@@ -3512,8 +3513,8 @@ def start(library, name, reads, writes, steps=0, profiler=None, observe=None):
     entry = name if "/" in name else library.geometry.inference + "/" + name
     name = entry.rsplit("/", 1)[-1]
     started = time.perf_counter()
+    identifier = bound_thread(library, entry, reads, writes)
     if library.submit is not None and not steps and not profiler:
-        identifier = bound_thread(library, entry, reads, writes)
         try:
             for line in library.submit(identifier):
                 if not observe:
@@ -3526,21 +3527,17 @@ def start(library, name, reads, writes, steps=0, profiler=None, observe=None):
     else:
         from contextlib import nullcontext
 
-        command = [test.runner, "run", library.connection, "/lib/" + entry]
-        command.extend("--read=" + key for key in reads)
-        command.extend("--write=" + key for key in writes)
+        command = [test.runner, "resume", library.connection, identifier]
         if steps:
             command.append(f"--pauseafterinstructions={steps}")
         with tempfile.NamedTemporaryFile() if profiler else nullcontext() as trace:
             if profiler:
                 command = [profiler, "--force-overwrite", "--export-profile", trace.name, *command]
             result = execute_process(command, observe)
-            created = re.search(r"^vid=(\d+)$", result.stderr, re.M)
             if result.returncode:
-                if created:
-                    release_thread(library, created[1])
+                if thread_state(library, identifier) == "error":
+                    release_thread(library, identifier)
                 raise RuntimeError(f"{name}: {result.returncode} {result.stdout} {result.stderr[-1300:]}")
-            identifier = created[1]
             if profiler:
                 verify_transfers(library, name, trace.name, reads, identifier)
     elapsed = time.perf_counter() - started
